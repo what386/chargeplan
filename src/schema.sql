@@ -1,0 +1,41 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO metadata (key, value)
+VALUES ('schema_version', '2');
+
+CREATE TABLE IF NOT EXISTS samples (
+    id INTEGER PRIMARY KEY,
+    timestamp INTEGER NOT NULL,
+    ac_online INTEGER NOT NULL CHECK (ac_online IN (0, 1)),
+    capacity INTEGER NOT NULL CHECK (capacity >= 0 AND capacity <= 100),
+    status TEXT NOT NULL,
+    power_now_uw INTEGER,
+    energy_now_uwh INTEGER,
+    energy_full_uwh INTEGER,
+    charge_rate_percent_per_hour INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_samples_timestamp
+ON samples(timestamp);
+
+CREATE TABLE IF NOT EXISTS unplug_events (
+    id INTEGER PRIMARY KEY,
+    timestamp INTEGER NOT NULL UNIQUE,
+    weekday INTEGER NOT NULL CHECK (weekday >= 0 AND weekday <= 6),
+    minute_of_day INTEGER NOT NULL CHECK (minute_of_day >= 0 AND minute_of_day <= 1439),
+    capacity INTEGER NOT NULL CHECK (capacity >= 0 AND capacity <= 100)
+);
+
+CREATE INDEX IF NOT EXISTS idx_unplug_events_weekday
+ON unplug_events(weekday);
+
+CREATE INDEX IF NOT EXISTS idx_unplug_events_timestamp
+ON unplug_events(timestamp);
+
+CREATE INDEX IF NOT EXISTS idx_unplug_events_weekday_minute
+ON unplug_events(weekday, minute_of_day);

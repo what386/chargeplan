@@ -1,0 +1,13 @@
+[Unit]
+Description=Adaptive battery charge planner
+
+[Service]
+StateDirectory=chargeplan
+StateDirectoryMode=0755
+ConfigurationDirectory=chargeplan
+UMask=0022
+ExecStart=@BINDIR@/chargeplan daemon
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
