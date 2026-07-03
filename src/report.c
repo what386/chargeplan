@@ -153,16 +153,65 @@ static void print_charge_rates(FILE *out, const struct cp_history *history)
     fprintf(out, " %%/hour\n");
 }
 
+static void format_ready_time(int minute_of_day, char *buf, size_t buflen)
+{
+    int hour = minute_of_day / 60;
+    int minute = minute_of_day % 60;
+    const char *suffix = "AM";
+
+    if (hour == 0) {
+        hour = 12;
+    } else if (hour == 12) {
+        suffix = "PM";
+    } else if (hour > 12) {
+        hour -= 12;
+        suffix = "PM";
+    }
+    snprintf(buf, buflen, "%d:%02d %s", hour, minute, suffix);
+}
+
+static void print_ready_targets(FILE *out, const struct cp_ready_targets *targets)
+{
+    char time_buf[32];
+
+    fprintf(out, "Ready targets\n");
+    if (targets->count == 0) {
+        fprintf(out, "  no ready targets recorded yet\n");
+        return;
+    }
+
+    for (size_t i = 0; i < targets->count; i++) {
+        const struct cp_ready_target *target = &targets->items[i];
+
+        if (target->kind == CP_READY_TARGET_CRON) {
+            fprintf(out, "  cron: %s\n", target->cron_expr);
+        } else if (target->weekday >= 0 && target->weekday <= 6) {
+            static const char *const weekdays[] = {
+                "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+            };
+
+            format_ready_time(target->minute_of_day, time_buf, sizeof(time_buf));
+            fprintf(out, "  weekly: %s %s\n", weekdays[target->weekday], time_buf);
+        } else {
+            fprintf(out, "  weekly: invalid target\n");
+        }
+    }
+}
+
 int cp_report_print(const struct cp_config *cfg, FILE *out)
 {
     struct cp_store *store = NULL;
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_prediction prediction;
     bool have_history = false;
     int rc = -1;
 
     if (cp_store_open_readonly(cfg, &store) == 0) {
         if (cp_store_get_unplug_events(store, cfg->history_days, &history) != 0) {
+            goto out;
+        }
+        if (cp_store_get_ready_targets(store, &ready_targets) != 0) {
             goto out;
         }
         have_history = true;
@@ -179,6 +228,8 @@ int cp_report_print(const struct cp_config *cfg, FILE *out)
     fprintf(out, "\n");
     print_charge_rates(out, &history);
     fprintf(out, "\n");
+    print_ready_targets(out, &ready_targets);
+    fprintf(out, "\n");
 
     if (cp_run_predict(cfg, &prediction) != 0) {
         goto out;
@@ -188,6 +239,7 @@ int cp_report_print(const struct cp_config *cfg, FILE *out)
 
 out:
     cp_history_free(&history);
+    cp_ready_targets_free(&ready_targets);
     cp_store_close(store);
     return rc;
 }

@@ -31,6 +31,11 @@ enum cp_prediction_state {
     CP_PREDICTION_NOT_APPLICABLE
 };
 
+enum cp_ready_target_kind {
+    CP_READY_TARGET_WEEKLY,
+    CP_READY_TARGET_CRON
+};
+
 struct cp_thresholds {
     int start;
     int stop;
@@ -64,6 +69,19 @@ struct cp_history {
     size_t unplug_count;
     struct cp_charge_rate_observation *charge_rates;
     size_t charge_rate_count;
+};
+
+struct cp_ready_target {
+    time_t created_at;
+    enum cp_ready_target_kind kind;
+    int weekday;
+    int minute_of_day;
+    char cron_expr[128];
+};
+
+struct cp_ready_targets {
+    struct cp_ready_target *items;
+    size_t count;
 };
 
 struct cp_prediction {

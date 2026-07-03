@@ -14,6 +14,7 @@ int cp_run_tick(const struct cp_config *cfg, bool dry_run, struct cp_prediction 
     struct cp_store *store = NULL;
     struct cp_power_sample sample;
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_prediction prediction;
     int rc = -1;
 
@@ -32,8 +33,11 @@ int cp_run_tick(const struct cp_config *cfg, bool dry_run, struct cp_prediction 
     if (cp_store_get_unplug_events(store, cfg->history_days, &history) != 0) {
         goto out;
     }
+    if (cp_store_get_ready_targets(store, &ready_targets) != 0) {
+        goto out;
+    }
 
-    prediction = cp_predictor_decide(cfg, &sample, &history);
+    prediction = cp_predictor_decide(cfg, &sample, &history, &ready_targets);
     if (!dry_run && cp_power_set_mode(cfg, prediction.mode) != 0) {
         goto out;
     }
@@ -44,6 +48,7 @@ int cp_run_tick(const struct cp_config *cfg, bool dry_run, struct cp_prediction 
 
 out:
     cp_history_free(&history);
+    cp_ready_targets_free(&ready_targets);
     cp_store_close(store);
     return rc;
 }
@@ -53,6 +58,7 @@ int cp_run_predict(const struct cp_config *cfg, struct cp_prediction *prediction
     struct cp_store *store = NULL;
     struct cp_power_sample sample;
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     int rc = -1;
 
     if (!prediction_out) {
@@ -64,7 +70,7 @@ int cp_run_predict(const struct cp_config *cfg, struct cp_prediction *prediction
     }
     if (cp_store_open_readonly(cfg, &store) != 0) {
         if (errno == ENOENT) {
-            *prediction_out = cp_predictor_decide(cfg, &sample, &history);
+            *prediction_out = cp_predictor_decide(cfg, &sample, &history, &ready_targets);
             return 0;
         }
         return -1;
@@ -72,12 +78,16 @@ int cp_run_predict(const struct cp_config *cfg, struct cp_prediction *prediction
     if (cp_store_get_unplug_events(store, cfg->history_days, &history) != 0) {
         goto out;
     }
+    if (cp_store_get_ready_targets(store, &ready_targets) != 0) {
+        goto out;
+    }
 
-    *prediction_out = cp_predictor_decide(cfg, &sample, &history);
+    *prediction_out = cp_predictor_decide(cfg, &sample, &history, &ready_targets);
     rc = 0;
 
 out:
     cp_history_free(&history);
+    cp_ready_targets_free(&ready_targets);
     cp_store_close(store);
     return rc;
 }

@@ -14,6 +14,7 @@ static void test_predictor_full_and_normal(void)
     struct cp_config cfg;
     struct cp_power_sample sample = {0};
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_unplug_event events[3];
     struct cp_prediction prediction;
     struct tm tmv;
@@ -37,19 +38,19 @@ static void test_predictor_full_and_normal(void)
     history.unplugs = events;
     history.unplug_count = 3;
 
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_FULL);
     CHECK(prediction.state == CP_PREDICTION_READY);
     CHECK(prediction.confidence > 0);
 
     sample.timestamp = test_today_at(4, 0);
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_NORMAL);
     CHECK(prediction.state == CP_PREDICTION_READY);
     CHECK(prediction.next_wakeup > sample.timestamp);
 
     sample.ac_online = false;
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_NORMAL);
     CHECK(prediction.state == CP_PREDICTION_NOT_APPLICABLE);
 }
@@ -59,6 +60,7 @@ static void test_predictor_insufficient_and_fallback(void)
     struct cp_config cfg;
     struct cp_power_sample sample = {0};
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_unplug_event events[3];
     struct cp_prediction prediction;
     struct tm tmv;
@@ -76,7 +78,7 @@ static void test_predictor_insufficient_and_fallback(void)
     localtime_r(&sample.timestamp, &tmv);
     weekday = tmv.tm_wday;
 
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_NORMAL);
     CHECK(prediction.state == CP_PREDICTION_INSUFFICIENT_DATA);
     CHECK(prediction.confidence == 0);
@@ -87,7 +89,7 @@ static void test_predictor_insufficient_and_fallback(void)
     history.unplugs = events;
     history.unplug_count = 3;
 
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_FULL);
     CHECK(prediction.state == CP_PREDICTION_READY);
     CHECK(prediction.confidence > 0);
@@ -100,6 +102,7 @@ static void test_predictor_uses_charge_rate_for_prep_window(void)
     struct cp_config cfg;
     struct cp_power_sample sample = {0};
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_unplug_event events[3];
     struct cp_charge_rate_observation rates[1];
     struct cp_prediction prediction;
@@ -128,7 +131,7 @@ static void test_predictor_uses_charge_rate_for_prep_window(void)
     history.charge_rates = rates;
     history.charge_rate_count = 1;
 
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_NORMAL);
     CHECK(prediction.state == CP_PREDICTION_READY);
     CHECK(prediction.next_wakeup > sample.timestamp);
@@ -136,7 +139,7 @@ static void test_predictor_uses_charge_rate_for_prep_window(void)
 
     rates[0].percent_per_hour = 20;
     sample.timestamp = test_today_at(7, 0);
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.mode == CP_MODE_FULL);
     CHECK(strstr(prediction.reason, "estimated charge prep") != NULL);
 }
@@ -146,6 +149,7 @@ static void test_predictor_marks_threshold_reached(void)
     struct cp_config cfg;
     struct cp_power_sample sample = {0};
     struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
     struct cp_prediction prediction;
 
     cp_config_defaults(&cfg);
@@ -155,7 +159,7 @@ static void test_predictor_marks_threshold_reached(void)
     sample.capacity = 100;
     sample.status = CP_BATTERY_NOT_CHARGING;
 
-    prediction = cp_predictor_decide(&cfg, &sample, &history);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
     CHECK(prediction.state == CP_PREDICTION_NOT_APPLICABLE);
     CHECK(prediction.threshold_reached);
     CHECK(prediction.battery_status == CP_BATTERY_NOT_CHARGING);

@@ -74,6 +74,7 @@ scripts/uninstall.sh
 ```sh
 chargeplan status
 chargeplan predict
+chargeplan ready
 chargeplan report
 chargeplan tick
 chargeplan daemon
@@ -85,12 +86,22 @@ chargeplan help
 
 - `status` reads current AC, capacity, battery status, thresholds, and backend.
 - `predict` is read-only. It reads current power state and existing history, then reports the prediction.
+- `ready` stores user-entered battery-ready targets that bias future predictions.
 - `report` is read-only. It prints a terminal report with unplug history, charge-rate observations, and current prediction.
 - `tick` records one sample, updates unplug history, predicts, and applies thresholds unless `--dry-run` is set.
 - `daemon` runs the service loop using udev events, scheduled prediction wakeups, and a periodic heartbeat.
 - `full` applies full-charge thresholds immediately.
 - `normal` restores normal thresholds immediately.
 - `config` prints the resolved configuration.
+
+Examples:
+
+```sh
+chargeplan ready --at 4PM --on friday
+chargeplan ready --at 8:30AM --on weekdays
+chargeplan ready --at 2PM --on weekends
+chargeplan ready --cron '30 16 * * 1-5'
+```
 
 Global options:
 
@@ -146,12 +157,16 @@ Default database path:
 
 The database stores raw power samples, optional charging context, observed charge rates, and derived unplug events. Unplug events are derived when AC changes from online to offline, and include local weekday and minute-of-day so the predictor can learn human schedule patterns.
 
+Battery-ready inputs are stored separately so the predictor can learn a user-declared schedule and gradually tune it using real unplug events. Weekly `--at`/`--on` inputs expand into one row per weekday/time combination, while `--cron` expressions are stored verbatim and evaluated when predicting.
+
 When the kernel exposes the fields, samples include:
 
 - `power_now_uw`
 - `energy_now_uwh`
 - `energy_full_uwh`
 - `charge_rate_percent_per_hour`
+
+Ready targets are stored in a separate table with the original weekday/minute rows and raw cron expressions.
 
 Charge rate is derived from consecutive charging samples, so it reflects the real observed battery gain over time. This matters because the same laptop can charge differently on a dock, a high-wattage USB-C adapter, a weak travel charger, or under heavy load.
 
@@ -194,6 +209,7 @@ The report is static terminal output, not an interactive TUI. It includes:
 
 - unplug events grouped by weekday and hour
 - recent charge-rate summary
+- stored ready targets
 - current read-only prediction
 
 It does not record a sample or modify thresholds.

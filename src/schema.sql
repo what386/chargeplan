@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS metadata (
 );
 
 INSERT OR IGNORE INTO metadata (key, value)
-VALUES ('schema_version', '2');
+VALUES ('schema_version', '3');
 
 CREATE TABLE IF NOT EXISTS samples (
     id INTEGER PRIMARY KEY,
@@ -39,3 +39,17 @@ ON unplug_events(timestamp);
 
 CREATE INDEX IF NOT EXISTS idx_unplug_events_weekday_minute
 ON unplug_events(weekday, minute_of_day);
+
+CREATE TABLE IF NOT EXISTS ready_targets (
+    id INTEGER PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('weekly', 'cron')),
+    weekday INTEGER NOT NULL DEFAULT -1 CHECK (weekday >= -1 AND weekday <= 6),
+    minute_of_day INTEGER NOT NULL DEFAULT -1 CHECK (minute_of_day >= -1 AND minute_of_day <= 1439),
+    cron_expr TEXT NOT NULL DEFAULT '',
+    CHECK (
+        (kind = 'weekly' AND weekday >= 0 AND minute_of_day >= 0 AND cron_expr = '') OR
+        (kind = 'cron' AND weekday = -1 AND minute_of_day = -1 AND cron_expr <> '')
+    ),
+    UNIQUE(kind, weekday, minute_of_day, cron_expr)
+);

@@ -172,7 +172,7 @@ int cp_store_init_schema(struct cp_store *store, const struct cp_config *cfg)
     }
     rc = sqlite3_exec(
         store->db,
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2')",
+        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '3')",
         NULL,
         NULL,
         &errmsg
@@ -184,6 +184,29 @@ int cp_store_init_schema(struct cp_store *store, const struct cp_config *cfg)
         return -1;
     }
     return 0;
+}
+
+static int ready_targets_table_exists(struct cp_store *store, bool *found)
+{
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ready_targets' LIMIT 1";
+    int rc;
+
+    *found = false;
+    rc = sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return sqlite_rc(store->db, rc, "prepare ready target schema check");
+    }
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        *found = true;
+    } else if (rc != SQLITE_DONE) {
+        sqlite3_finalize(stmt);
+        return sqlite_rc(store->db, rc, "step ready target schema check");
+    }
+    rc = sqlite3_finalize(stmt);
+    return sqlite_rc(store->db, rc, "finalize ready target schema check");
 }
 
 int cp_store_get_last_sample(struct cp_store *store, struct cp_power_sample *sample, bool *found)
@@ -339,6 +362,35 @@ int cp_store_insert_sample(struct cp_store *store, const struct cp_power_sample 
     return 0;
 }
 
+int cp_store_insert_ready_target(struct cp_store *store, const struct cp_ready_target *target)
+{
+    static const char *sql =
+        "INSERT OR IGNORE INTO ready_targets "
+        "(created_at, kind, weekday, minute_of_day, cron_expr) "
+        "VALUES (?, ?, ?, ?, ?)";
+    sqlite3_stmt *stmt = NULL;
+    int rc;
+
+    rc = sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return sqlite_rc(store->db, rc, "prepare ready target insert");
+    }
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64)target->created_at);
+    sqlite3_bind_text(
+        stmt,
+        2,
+        target->kind == CP_READY_TARGET_CRON ? "cron" : "weekly",
+        -1,
+        SQLITE_STATIC
+    );
+    sqlite3_bind_int(stmt, 3, target->weekday);
+    sqlite3_bind_int(stmt, 4, target->minute_of_day);
+    sqlite3_bind_text(stmt, 5, target->cron_expr, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return sqlite_rc(store->db, rc, "insert ready target");
+}
+
 int cp_store_get_unplug_events(struct cp_store *store, int days, struct cp_history *history)
 {
     const char *sql =
@@ -429,6 +481,81 @@ int cp_store_get_unplug_events(struct cp_store *store, int days, struct cp_histo
     return sqlite_rc(store->db, rc, "query charge rates");
 }
 
+int cp_store_get_ready_targets(struct cp_store *store, struct cp_ready_targets *targets)
+{
+    const char *sql =
+        "SELECT created_at, kind, weekday, minute_of_day, cron_expr "
+        "FROM ready_targets ORDER BY created_at ASC, id ASC";
+    sqlite3_stmt *stmt = NULL;
+    size_t cap = 0;
+    bool found = false;
+    int rc;
+
+    targets->items = NULL;
+    targets->count = 0;
+
+    if (ready_targets_table_exists(store, &found) != 0) {
+        return -1;
+    }
+    if (!found) {
+        return 0;
+    }
+
+    rc = sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        if (sqlite3_errcode(store->db) == SQLITE_ERROR) {
+            return 0;
+        }
+        return sqlite_rc(store->db, rc, "prepare ready target query");
+    }
+
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        struct cp_ready_target *next;
+        const unsigned char *kind = sqlite3_column_text(stmt, 1);
+        const unsigned char *cron_expr = sqlite3_column_text(stmt, 4);
+
+        if (targets->count == cap) {
+            cap = cap == 0 ? 8 : cap * 2;
+            next = realloc(targets->items, cap * sizeof(*targets->items));
+            if (!next) {
+                sqlite3_finalize(stmt);
+                cp_ready_targets_free(targets);
+                return -1;
+            }
+            targets->items = next;
+        }
+        targets->items[targets->count].created_at = (time_t)sqlite3_column_int64(stmt, 0);
+        targets->items[targets->count].kind =
+            kind && strcmp((const char *)kind, "cron") == 0
+                ? CP_READY_TARGET_CRON
+                : CP_READY_TARGET_WEEKLY;
+        targets->items[targets->count].weekday = sqlite3_column_int(stmt, 2);
+        targets->items[targets->count].minute_of_day = sqlite3_column_int(stmt, 3);
+        if (cron_expr) {
+            if (snprintf(
+                    targets->items[targets->count].cron_expr,
+                    sizeof(targets->items[targets->count].cron_expr),
+                    "%s",
+                    (const char *)cron_expr
+                ) >= (int)sizeof(targets->items[targets->count].cron_expr)) {
+                sqlite3_finalize(stmt);
+                cp_ready_targets_free(targets);
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+        } else {
+            targets->items[targets->count].cron_expr[0] = '\0';
+        }
+        targets->count++;
+    }
+
+    sqlite3_finalize(stmt);
+    if (sqlite_rc(store->db, rc, "query ready targets") != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 void cp_history_free(struct cp_history *history)
 {
     if (!history) {
@@ -440,4 +567,14 @@ void cp_history_free(struct cp_history *history)
     history->unplug_count = 0;
     history->charge_rates = NULL;
     history->charge_rate_count = 0;
+}
+
+void cp_ready_targets_free(struct cp_ready_targets *targets)
+{
+    if (!targets) {
+        return;
+    }
+    free(targets->items);
+    targets->items = NULL;
+    targets->count = 0;
 }

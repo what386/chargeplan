@@ -11,6 +11,7 @@ int main(void)
     test_config_power_run();
     test_predictor_run();
     test_store_report_run();
+    test_ready_run();
 
     if (test_failures) {
         fprintf(stderr, "%d test(s) failed\n", test_failures);
