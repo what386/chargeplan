@@ -14,7 +14,7 @@ CPPFLAGS ?=
 LDFLAGS ?=
 LDLIBS := $(shell $(PKG_CONFIG) --libs sqlite3 libudev)
 
-SRC := src/cli.c src/config.c src/cron.c src/daemon.c src/main.c src/power.c src/predictor.c src/report.c src/store.c src/tick.c src/utils.c
+SRC := src/cli.c src/config.c src/cron.c src/daemon.c src/main.c src/power.c src/predictor.c src/ready.c src/report.c src/store.c src/tick.c src/utils.c
 OBJ := $(SRC:.c=.o)
 DEP := $(SRC:.c=.d)
 SCHEMA_SQL := src/schema.sql
