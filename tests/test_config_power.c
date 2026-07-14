@@ -97,6 +97,15 @@ static void test_power_fake_sysfs(void)
     CHECK(thresholds.start == 95);
     CHECK(thresholds.stop == 100);
 
+    thresholds.start = 75;
+    thresholds.stop = 80;
+    CHECK(cp_power_set_thresholds(&cfg, thresholds) == 0);
+    thresholds.start = 0;
+    thresholds.stop = 0;
+    CHECK(cp_power_get_thresholds(&cfg, &thresholds) == 0);
+    CHECK(thresholds.start == 75);
+    CHECK(thresholds.stop == 80);
+
     snprintf(path, sizeof(path), "%s/BAT0/charge_control_start_threshold", root);
     CHECK(chmod(path, 0400) == 0);
     snprintf(path, sizeof(path), "%s/BAT0/charge_control_end_threshold", root);

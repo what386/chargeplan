@@ -261,20 +261,33 @@ static int sysfs_set_thresholds(const struct cp_config *cfg, struct cp_threshold
     char start_path[512];
     char stop_path[512];
     struct cp_thresholds current = {-1, -1};
+    bool have_current;
 
     if (threshold_path(cfg, start_path, sizeof(start_path), true) != 0 ||
         threshold_path(cfg, stop_path, sizeof(stop_path), false) != 0) {
         return -1;
     }
-    if (sysfs_get_thresholds(cfg, &current) == 0 &&
+    have_current = sysfs_get_thresholds(cfg, &current) == 0;
+    if (have_current &&
         current.start == thresholds.start &&
         current.stop == thresholds.stop) {
         return 0;
     }
+
+    /*
+     * The kernel requires start <= stop at every write.  Raise the stop
+     * threshold before raising the start threshold, and lower the start
+     * threshold before lowering the stop threshold.
+     */
+    if (have_current && thresholds.stop > current.stop &&
+        cp_write_file_int(stop_path, thresholds.stop) != 0) {
+        return -1;
+    }
     if (current.start != thresholds.start && cp_write_file_int(start_path, thresholds.start) != 0) {
         return -1;
     }
-    if (current.stop != thresholds.stop && cp_write_file_int(stop_path, thresholds.stop) != 0) {
+    if ((!have_current || thresholds.stop < current.stop) &&
+        current.stop != thresholds.stop && cp_write_file_int(stop_path, thresholds.stop) != 0) {
         return -1;
     }
     return 0;
