@@ -19,18 +19,26 @@ enum cp_command {
 };
 
 struct cp_ready_args {
+    enum {
+        CP_READY_NONE,
+        CP_READY_ADD,
+        CP_READY_LIST,
+        CP_READY_REMOVE,
+        CP_READY_CLEAR
+    } action;
     const char **ats;
     size_t at_count;
     const char **ons;
     size_t on_count;
     const char **crons;
     size_t cron_count;
+    const char **ids;
+    size_t id_count;
 };
 
 struct cp_args {
     enum cp_command command;
     const char *config_path;
-    bool verbose;
     bool dry_run;
     struct cp_ready_args ready;
 };

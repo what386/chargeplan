@@ -166,10 +166,86 @@ static void test_predictor_marks_threshold_reached(void)
     CHECK(strstr(prediction.reason, "near full threshold") != NULL);
 }
 
+static void test_predictor_handles_overnight_and_grace_windows(void)
+{
+    struct cp_config cfg;
+    struct cp_power_sample sample = {0};
+    struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
+    struct cp_unplug_event events[3];
+    struct cp_prediction prediction;
+    struct tm tmv;
+    int tomorrow;
+
+    cp_config_defaults(&cfg);
+    cfg.min_unplug_samples = 3;
+    cfg.prep_window_minutes = 120;
+    cfg.max_unplug_stdev_minutes = 30;
+    sample.timestamp = test_today_at(23, 30);
+    sample.ac_online = true;
+    sample.capacity = 50;
+    sample.status = CP_BATTERY_CHARGING;
+    localtime_r(&sample.timestamp, &tmv);
+    tomorrow = (tmv.tm_wday + 1) % 7;
+    for (size_t i = 0; i < 3; i++) {
+        events[i] = (struct cp_unplug_event){
+            .weekday = tomorrow,
+            .minute_of_day = 60 + (int)i - 1,
+            .capacity = 80
+        };
+    }
+    history.unplugs = events;
+    history.unplug_count = 3;
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    CHECK(prediction.mode == CP_MODE_FULL);
+    CHECK(prediction.next_wakeup > sample.timestamp);
+
+    sample.timestamp = test_today_at(9, 20);
+    localtime_r(&sample.timestamp, &tmv);
+    for (size_t i = 0; i < 3; i++) {
+        events[i].weekday = tmv.tm_wday;
+        events[i].minute_of_day = 540;
+    }
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    CHECK(prediction.mode == CP_MODE_FULL);
+    CHECK(strstr(prediction.reason, "grace period") != NULL);
+}
+
+static void test_predictor_uses_circular_midnight_statistics(void)
+{
+    struct cp_config cfg;
+    struct cp_power_sample sample = {0};
+    struct cp_history history = {0};
+    struct cp_ready_targets ready_targets = {0};
+    struct cp_unplug_event events[3] = {
+        {.weekday = 0, .minute_of_day = 1430, .capacity = 80},
+        {.weekday = 1, .minute_of_day = 10, .capacity = 80},
+        {.weekday = 2, .minute_of_day = 0, .capacity = 80}
+    };
+    struct cp_prediction prediction;
+
+    cp_config_defaults(&cfg);
+    cfg.min_unplug_samples = 3;
+    cfg.prep_window_minutes = 60;
+    cfg.max_unplug_stdev_minutes = 30;
+    sample.timestamp = test_today_at(23, 30);
+    sample.ac_online = true;
+    sample.capacity = 50;
+    sample.status = CP_BATTERY_CHARGING;
+    history.unplugs = events;
+    history.unplug_count = 3;
+
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    CHECK(prediction.state == CP_PREDICTION_READY);
+    CHECK(prediction.mode == CP_MODE_FULL);
+}
+
 void test_predictor_run(void)
 {
     test_predictor_full_and_normal();
     test_predictor_insufficient_and_fallback();
     test_predictor_uses_charge_rate_for_prep_window();
     test_predictor_marks_threshold_reached();
+    test_predictor_handles_overnight_and_grace_windows();
+    test_predictor_uses_circular_midnight_statistics();
 }

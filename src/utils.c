@@ -192,7 +192,7 @@ int cp_run_subprocess(char *const argv[])
     } while (1);
 
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        errno = ECHILD;
+        errno = WIFEXITED(status) && WEXITSTATUS(status) == 127 ? ENOENT : EIO;
         return -1;
     }
     return 0;

@@ -2,6 +2,7 @@
 #define CHARGEPLAN_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stddef.h>
 #include <time.h>
 
@@ -72,6 +73,7 @@ struct cp_history {
 };
 
 struct cp_ready_target {
+    int64_t id;
     time_t created_at;
     enum cp_ready_target_kind kind;
     int weekday;

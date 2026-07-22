@@ -8,6 +8,7 @@
 #include "store.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,15 +104,20 @@ static int cmp_int(const void *a, const void *b)
 
 static void print_charge_rates(FILE *out, const struct cp_history *history)
 {
-    int rates[256];
+    int *rates;
     size_t count = 0;
-    long total = 0;
+    int64_t total = 0;
     int min = 0;
     int max = 0;
 
     fprintf(out, "Charge rate observations\n");
     if (history->charge_rate_count == 0) {
         fprintf(out, "  no charge-rate observations recorded yet\n");
+        return;
+    }
+    rates = malloc(history->charge_rate_count * sizeof(*rates));
+    if (!rates) {
+        fprintf(out, "  unable to summarize charge-rate observations\n");
         return;
     }
 
@@ -121,9 +127,7 @@ static void print_charge_rates(FILE *out, const struct cp_history *history)
         if (rate <= 0) {
             continue;
         }
-        if (count < sizeof(rates) / sizeof(rates[0])) {
-            rates[count++] = rate;
-        }
+        rates[count++] = rate;
         total += rate;
         if (min == 0 || rate < min) {
             min = rate;
@@ -135,13 +139,14 @@ static void print_charge_rates(FILE *out, const struct cp_history *history)
 
     if (count == 0) {
         fprintf(out, "  no usable charge-rate observations recorded yet\n");
+        free(rates);
         return;
     }
     qsort(rates, count, sizeof(rates[0]), cmp_int);
 
     fprintf(out, "  observations: %zu\n", count);
-    fprintf(out, "  recent median: %d%%/hour\n", rates[count / 2]);
-    fprintf(out, "  average: %ld%%/hour\n", total / (long)count);
+    fprintf(out, "  window median: %d%%/hour\n", rates[count / 2]);
+    fprintf(out, "  average: %lld%%/hour\n", (long long)(total / (int64_t)count));
     fprintf(out, "  slowest: %d%%/hour\n", min);
     fprintf(out, "  fastest: %d%%/hour\n", max);
 
@@ -151,6 +156,7 @@ static void print_charge_rates(FILE *out, const struct cp_history *history)
         fprintf(out, "%s%d", i == 0 ? "" : " ", history->charge_rates[idx].percent_per_hour);
     }
     fprintf(out, " %%/hour\n");
+    free(rates);
 }
 
 static void format_ready_time(int minute_of_day, char *buf, size_t buflen)
@@ -184,14 +190,15 @@ static void print_ready_targets(FILE *out, const struct cp_ready_targets *target
         const struct cp_ready_target *target = &targets->items[i];
 
         if (target->kind == CP_READY_TARGET_CRON) {
-            fprintf(out, "  cron: %s\n", target->cron_expr);
+            fprintf(out, "  [%lld] cron: %s\n", (long long)target->id, target->cron_expr);
         } else if (target->weekday >= 0 && target->weekday <= 6) {
             static const char *const weekdays[] = {
                 "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
             };
 
             format_ready_time(target->minute_of_day, time_buf, sizeof(time_buf));
-            fprintf(out, "  weekly: %s %s\n", weekdays[target->weekday], time_buf);
+            fprintf(out, "  [%lld] weekly: %s %s\n", (long long)target->id,
+                weekdays[target->weekday], time_buf);
         } else {
             fprintf(out, "  weekly: invalid target\n");
         }

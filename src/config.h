@@ -22,7 +22,6 @@ struct cp_config {
     enum cp_threshold_backend backend;
 
     char config_path[256];
-    char state_dir[256];
     char db_path[256];
 };
 

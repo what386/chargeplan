@@ -3,11 +3,14 @@
 #include "test_support.h"
 
 #include "config.h"
+#include "cron.h"
 #include "main.h"
 #include "predictor.h"
 #include "report.h"
+#include "ready.h"
 #include "store.h"
 
+#include <errno.h>
 #include <string.h>
 #include <time.h>
 
@@ -177,7 +180,7 @@ static void test_ready_report_includes_targets(void)
     f = tmpfile();
     CHECK(f != NULL);
     CHECK(cp_report_print(&cfg, f) == 0);
-    rewind(f);
+    CHECK(fseek(f, 0, SEEK_SET) == 0);
     n = fread(buf, 1, sizeof(buf) - 1, f);
     buf[n] = '\0';
     fclose(f);
@@ -188,9 +191,111 @@ static void test_ready_report_includes_targets(void)
     CHECK(strstr(buf, "Current prediction") != NULL);
 }
 
+static void test_ready_cron_with_commas_and_leap_year(void)
+{
+    struct cp_args args;
+    struct cp_config cfg;
+    struct cp_cron_schedule schedule;
+    struct tm tmv = {
+        .tm_year = 2025 - 1900,
+        .tm_mon = 2,
+        .tm_mday = 1,
+        .tm_hour = 0,
+        .tm_isdst = -1
+    };
+    time_t start;
+    time_t next;
+    char *argv[] = {
+        "chargeplan", "--dry-run", "ready", "add", "--cron", "0 8 * * 1,3,5"
+    };
+
+    cp_config_defaults(&cfg);
+    CHECK(cp_parse_args((int)(sizeof(argv) / sizeof(argv[0])), argv, &args) == 0);
+    CHECK(args.ready.action == CP_READY_ADD);
+    CHECK(cp_run_ready(&cfg, &args) == 0);
+    cp_args_free(&args);
+
+    CHECK(cp_cron_parse("0 8 29 2 *", &schedule) == 0);
+    CHECK(cp_cron_parse("0, 8 * * *", &schedule) != 0);
+    CHECK(cp_cron_parse("0 8 * * 1,,3", &schedule) != 0);
+    CHECK(cp_cron_parse("0 8 29 2 *", &schedule) == 0);
+    start = mktime(&tmv);
+    next = cp_cron_next_occurrence(&schedule, start);
+    CHECK(next > start);
+    localtime_r(&next, &tmv);
+    CHECK(tmv.tm_year + 1900 == 2028);
+    CHECK(tmv.tm_mon == 1 && tmv.tm_mday == 29);
+}
+
+static void test_ready_remove_and_clear(void)
+{
+    char dir[128];
+    char cfg_path[256];
+    char db_path[256];
+    char id_buf[32];
+    struct cp_config cfg;
+    struct cp_store *store = NULL;
+    struct cp_ready_target targets[2] = {
+        {.created_at = 1, .kind = CP_READY_TARGET_WEEKLY, .weekday = 1, .minute_of_day = 480},
+        {.created_at = 1, .kind = CP_READY_TARGET_WEEKLY, .weekday = 2, .minute_of_day = 480}
+    };
+    struct cp_ready_targets loaded = {0};
+    struct cp_args args;
+    size_t inserted;
+
+    test_make_temp_dir(dir, sizeof(dir), "chargeplan-ready-manage");
+    snprintf(db_path, sizeof(db_path), "%s/chargeplan.db", dir);
+    snprintf(cfg_path, sizeof(cfg_path), "%s/config", dir);
+    {
+        FILE *f = fopen(cfg_path, "w");
+
+        CHECK(f != NULL);
+        fprintf(f, "db_path=%s\n", db_path);
+        fclose(f);
+    }
+    cp_config_defaults(&cfg);
+    snprintf(cfg.db_path, sizeof(cfg.db_path), "%s", db_path);
+    CHECK(cp_store_open(&cfg, &store) == 0);
+    CHECK(cp_store_init_schema(store, &cfg) == 0);
+    CHECK(cp_store_add_ready_targets(store, targets, 2, &inserted) == 0);
+    CHECK(inserted == 2);
+    CHECK(cp_store_get_ready_targets(store, &loaded) == 0);
+    CHECK(loaded.count == 2);
+    snprintf(id_buf, sizeof(id_buf), "%lld", (long long)loaded.items[0].id);
+    cp_ready_targets_free(&loaded);
+    cp_store_close(store);
+
+    {
+        char *argv[] = {"chargeplan", "--config", cfg_path, "ready", "remove", id_buf};
+
+        CHECK(cp_parse_args((int)(sizeof(argv) / sizeof(argv[0])), argv, &args) == 0);
+        CHECK(cp_run_command(&args) == 0);
+        cp_args_free(&args);
+    }
+    CHECK(cp_store_open_readonly(&cfg, &store) == 0);
+    CHECK(cp_store_get_ready_targets(store, &loaded) == 0);
+    CHECK(loaded.count == 1);
+    cp_ready_targets_free(&loaded);
+    cp_store_close(store);
+
+    {
+        char *argv[] = {"chargeplan", "--config", cfg_path, "ready", "clear"};
+
+        CHECK(cp_parse_args((int)(sizeof(argv) / sizeof(argv[0])), argv, &args) == 0);
+        CHECK(cp_run_command(&args) == 0);
+        cp_args_free(&args);
+    }
+    CHECK(cp_store_open_readonly(&cfg, &store) == 0);
+    CHECK(cp_store_get_ready_targets(store, &loaded) == 0);
+    CHECK(loaded.count == 0);
+    cp_store_close(store);
+}
+
 void test_ready_run(void)
 {
     test_ready_command_parsing_and_storage();
     test_ready_predictor_bias();
     test_ready_report_includes_targets();
+    test_ready_cron_with_commas_and_leap_year();
+    test_ready_remove_and_clear();
 }

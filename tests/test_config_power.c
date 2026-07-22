@@ -15,7 +15,7 @@ static void test_config_defaults_and_validation(void)
     struct cp_config cfg;
 
     cp_config_defaults(&cfg);
-    CHECK(strcmp(cfg.battery, "BAT0") == 0);
+    CHECK(strcmp(cfg.battery, "auto") == 0);
     CHECK(strcmp(cfg.ac_adapter, "auto") == 0);
     CHECK(cfg.normal_thresholds.start == 75);
     CHECK(cfg.normal_thresholds.stop == 80);
@@ -24,12 +24,16 @@ static void test_config_defaults_and_validation(void)
     CHECK(cfg.charge_rate_safety_minutes == 20);
     CHECK(cfg.daemon_tick_minutes == 5);
     CHECK(strcmp(cfg.config_path, "/etc/chargeplan/config") == 0);
-    CHECK(strcmp(cfg.state_dir, "/var/lib/chargeplan") == 0);
     CHECK(strcmp(cfg.db_path, "/var/lib/chargeplan/chargeplan.db") == 0);
     CHECK(cp_config_validate(&cfg) == 0);
 
     cfg.normal_thresholds.start = 90;
     cfg.normal_thresholds.stop = 80;
+    CHECK(cp_config_validate(&cfg) != 0);
+
+    cp_config_defaults(&cfg);
+    cfg.normal_thresholds.stop = 100;
+    cfg.full_thresholds.stop = 95;
     CHECK(cp_config_validate(&cfg) != 0);
 }
 
@@ -65,6 +69,8 @@ static void test_power_fake_sysfs(void)
 {
     char root[128];
     char path[256];
+    char renamed[256];
+    char detected[32];
     struct cp_config cfg;
     struct cp_power_sample sample = {0};
     struct cp_thresholds thresholds;
@@ -111,6 +117,14 @@ static void test_power_fake_sysfs(void)
     snprintf(path, sizeof(path), "%s/BAT0/charge_control_end_threshold", root);
     CHECK(chmod(path, 0400) == 0);
     CHECK(cp_power_set_thresholds(&cfg, thresholds) == 0);
+
+    snprintf(path, sizeof(path), "%s/AC", root);
+    snprintf(renamed, sizeof(renamed), "%s/USB-C", root);
+    CHECK(rename(path, renamed) == 0);
+    snprintf(path, sizeof(path), "%s/USB-C/type", root);
+    test_write_text(path, "USB_PD\n");
+    CHECK(cp_power_detect_ac_adapter(detected, sizeof(detected)) == 0);
+    CHECK(strcmp(detected, "USB-C") == 0);
 }
 
 void test_config_power_run(void)

@@ -193,34 +193,183 @@ static int collect_ready_minutes(const char *token, void *ctx)
     return 0;
 }
 
-static int validate_ready_cron(const char *token, void *ctx)
-{
-    struct cp_cron_schedule schedule;
-
-    (void)ctx;
-    return cp_cron_parse(token, &schedule);
-}
-
-static void print_ready_weekly_row(int weekday, int minute_of_day)
+static void print_ready_weekly_row(int64_t id, int weekday, int minute_of_day)
 {
     char time_buf[32];
 
     format_ready_time(minute_of_day, time_buf, sizeof(time_buf));
-    printf("ready weekly %s %s\n", weekday_name(weekday), time_buf);
+    if (id > 0) {
+        printf("%lld ready weekly %s %s\n", (long long)id, weekday_name(weekday), time_buf);
+    } else {
+        printf("ready weekly %s %s\n", weekday_name(weekday), time_buf);
+    }
 }
 
-static void print_ready_cron_row(const char *expr)
+static void print_ready_cron_row(int64_t id, const char *expr)
 {
-    printf("ready cron %s\n", expr);
+    if (id > 0) {
+        printf("%lld ready cron %s\n", (long long)id, expr);
+    } else {
+        printf("ready cron %s\n", expr);
+    }
 }
 
-int cp_run_ready(const struct cp_config *cfg, const struct cp_args *args)
+static void print_target(const struct cp_ready_target *target)
+{
+    if (target->kind == CP_READY_TARGET_CRON) {
+        print_ready_cron_row(target->id, target->cron_expr);
+    } else {
+        print_ready_weekly_row(target->id, target->weekday, target->minute_of_day);
+    }
+}
+
+static int load_targets(const struct cp_config *cfg, struct cp_ready_targets *targets)
+{
+    struct cp_store *store = NULL;
+
+    if (cp_store_open_readonly(cfg, &store) != 0) {
+        if (errno == ENOENT) {
+            return 0;
+        }
+        return -1;
+    }
+    if (cp_store_get_ready_targets(store, targets) != 0) {
+        cp_store_close(store);
+        return -1;
+    }
+    cp_store_close(store);
+    return 0;
+}
+
+static int run_ready_list(const struct cp_config *cfg)
+{
+    struct cp_ready_targets targets = {0};
+
+    if (load_targets(cfg, &targets) != 0) {
+        return -1;
+    }
+    if (targets.count == 0) {
+        puts("no ready targets stored");
+    }
+    for (size_t i = 0; i < targets.count; i++) {
+        print_target(&targets.items[i]);
+    }
+    cp_ready_targets_free(&targets);
+    return 0;
+}
+
+static int parse_id(const char *value, int64_t *id)
+{
+    char *end = NULL;
+    long long parsed;
+
+    errno = 0;
+    parsed = strtoll(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    *id = (int64_t)parsed;
+    return 0;
+}
+
+static int run_ready_remove(const struct cp_config *cfg, const struct cp_args *args)
+{
+    int64_t *ids = calloc(args->ready.id_count, sizeof(*ids));
+    struct cp_store *store = NULL;
+    size_t removed = 0;
+
+    if (!ids) {
+        return -1;
+    }
+    for (size_t i = 0; i < args->ready.id_count; i++) {
+        if (parse_id(args->ready.ids[i], &ids[i]) != 0) {
+            free(ids);
+            return -1;
+        }
+        for (size_t j = 0; j < i; j++) {
+            if (ids[j] == ids[i]) {
+                free(ids);
+                errno = EINVAL;
+                return -1;
+            }
+        }
+    }
+    if (args->dry_run) {
+        struct cp_ready_targets targets = {0};
+
+        if (load_targets(cfg, &targets) != 0) {
+            free(ids);
+            return -1;
+        }
+        for (size_t i = 0; i < args->ready.id_count; i++) {
+            bool found = false;
+
+            for (size_t j = 0; j < targets.count; j++) {
+                if (targets.items[j].id == ids[i]) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                cp_ready_targets_free(&targets);
+                free(ids);
+                errno = ENOENT;
+                return -1;
+            }
+        }
+        for (size_t i = 0; i < args->ready.id_count; i++) {
+            printf("would remove ready target %lld\n", (long long)ids[i]);
+        }
+        cp_ready_targets_free(&targets);
+        free(ids);
+        return 0;
+    }
+    if (cp_store_open(cfg, &store) != 0 || cp_store_init_schema(store, cfg) != 0 ||
+        cp_store_remove_ready_targets(store, ids, args->ready.id_count, &removed) != 0) {
+        cp_store_close(store);
+        free(ids);
+        return -1;
+    }
+    printf("%zu ready target%s removed\n", removed, removed == 1 ? "" : "s");
+    cp_store_close(store);
+    free(ids);
+    return 0;
+}
+
+static int run_ready_clear(const struct cp_config *cfg, bool dry_run)
+{
+    struct cp_ready_targets targets = {0};
+    struct cp_store *store = NULL;
+    size_t removed = 0;
+
+    if (dry_run) {
+        if (load_targets(cfg, &targets) != 0) {
+            return -1;
+        }
+        printf("would remove %zu ready target%s\n", targets.count, targets.count == 1 ? "" : "s");
+        cp_ready_targets_free(&targets);
+        return 0;
+    }
+    if (cp_store_open(cfg, &store) != 0 || cp_store_init_schema(store, cfg) != 0 ||
+        cp_store_clear_ready_targets(store, &removed) != 0) {
+        cp_store_close(store);
+        return -1;
+    }
+    printf("%zu ready target%s removed\n", removed, removed == 1 ? "" : "s");
+    cp_store_close(store);
+    return 0;
+}
+
+static int run_ready_add(const struct cp_config *cfg, const struct cp_args *args)
 {
     struct cp_store *store = NULL;
     struct ready_minutes minutes = {0};
     bool weekdays[7] = {false};
     time_t created_at = time(NULL);
-    int inserted = 0;
+    struct cp_ready_target *targets;
+    size_t target_count = 0;
+    size_t inserted = 0;
 
     for (size_t i = 0; i < args->ready.at_count; i++) {
         if (for_each_csv_token(args->ready.ats[i], collect_ready_minutes, &minutes) != 0) {
@@ -233,73 +382,89 @@ int cp_run_ready(const struct cp_config *cfg, const struct cp_args *args)
         }
     }
     for (size_t i = 0; i < args->ready.cron_count; i++) {
-        if (for_each_csv_token(args->ready.crons[i], validate_ready_cron, NULL) != 0) {
+        struct cp_cron_schedule schedule;
+
+        if (cp_cron_parse(args->ready.crons[i], &schedule) != 0) {
+            return -1;
+        }
+    }
+
+    targets = calloc(minutes.count * 7 + args->ready.cron_count, sizeof(*targets));
+    if (!targets) {
+        return -1;
+    }
+    for (size_t i = 0; i < minutes.count; i++) {
+        for (int weekday = 0; weekday < 7; weekday++) {
+            if (weekdays[weekday]) {
+                targets[target_count++] = (struct cp_ready_target){
+                    .created_at = created_at,
+                    .kind = CP_READY_TARGET_WEEKLY,
+                    .weekday = weekday,
+                    .minute_of_day = minutes.values[i]
+                };
+            }
+        }
+    }
+    for (size_t i = 0; i < args->ready.cron_count; i++) {
+        struct cp_ready_target *target = &targets[target_count++];
+
+        target->created_at = created_at;
+        target->kind = CP_READY_TARGET_CRON;
+        target->weekday = -1;
+        target->minute_of_day = -1;
+        if (snprintf(target->cron_expr, sizeof(target->cron_expr), "%s", args->ready.crons[i]) >=
+            (int)sizeof(target->cron_expr)) {
+            free(targets);
+            errno = ENAMETOOLONG;
             return -1;
         }
     }
 
     if (args->dry_run) {
-        for (size_t i = 0; i < minutes.count; i++) {
-            for (int weekday = 0; weekday < 7; weekday++) {
-                if (weekdays[weekday]) {
-                    print_ready_weekly_row(weekday, minutes.values[i]);
-                }
-            }
+        for (size_t i = 0; i < target_count; i++) {
+            print_target(&targets[i]);
         }
-        for (size_t i = 0; i < args->ready.cron_count; i++) {
-            print_ready_cron_row(args->ready.crons[i]);
-        }
+        free(targets);
         return 0;
     }
 
     if (cp_store_open(cfg, &store) != 0) {
+        free(targets);
         return -1;
     }
     if (cp_store_init_schema(store, cfg) != 0) {
         goto out;
     }
-
-    for (size_t i = 0; i < minutes.count; i++) {
-        for (int weekday = 0; weekday < 7; weekday++) {
-            if (!weekdays[weekday]) {
-                continue;
-            }
-            struct cp_ready_target target = {
-                .created_at = created_at,
-                .kind = CP_READY_TARGET_WEEKLY,
-                .weekday = weekday,
-                .minute_of_day = minutes.values[i]
-            };
-
-            if (cp_store_insert_ready_target(store, &target) != 0) {
-                goto out;
-            }
-            inserted++;
-        }
-    }
-    for (size_t i = 0; i < args->ready.cron_count; i++) {
-        struct cp_ready_target target = {
-            .created_at = created_at,
-            .kind = CP_READY_TARGET_CRON,
-            .weekday = -1,
-            .minute_of_day = -1
-        };
-
-        if (snprintf(target.cron_expr, sizeof(target.cron_expr), "%s", args->ready.crons[i]) >= (int)sizeof(target.cron_expr)) {
-            errno = ENAMETOOLONG;
-            goto out;
-        }
-        if (cp_store_insert_ready_target(store, &target) != 0) {
-            goto out;
-        }
-        inserted++;
+    if (cp_store_add_ready_targets(store, targets, target_count, &inserted) != 0) {
+        goto out;
     }
 
-    printf("%d ready target%s stored\n", inserted, inserted == 1 ? "" : "s");
+    printf("%zu ready target%s stored\n", inserted, inserted == 1 ? "" : "s");
     cp_store_close(store);
+    free(targets);
     return 0;
 
 out:
     cp_store_close(store);
+    free(targets);
+    return -1;
+}
+
+int cp_run_ready(const struct cp_config *cfg, const struct cp_args *args)
+{
+    switch (args->ready.action) {
+    case CP_READY_ADD:
+        return run_ready_add(cfg, args);
+    case CP_READY_LIST:
+        return run_ready_list(cfg);
+    case CP_READY_REMOVE:
+        return run_ready_remove(cfg, args);
+    case CP_READY_CLEAR:
+        return run_ready_clear(cfg, args->dry_run);
+    case CP_READY_NONE:
+        errno = EINVAL;
+        return -1;
+    }
+    errno = EINVAL;
     return -1;
 }

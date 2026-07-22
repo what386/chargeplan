@@ -55,6 +55,7 @@ static int detect_supply(char *buf, size_t buflen, const char *wanted_type)
 {
     DIR *dir = opendir(sysfs_root());
     struct dirent *ent;
+    char best[256] = "";
 
     if (!dir) {
         return -1;
@@ -69,18 +70,61 @@ static int detect_supply(char *buf, size_t buflen, const char *wanted_type)
             continue;
         }
         if (strcmp(type, wanted_type) == 0) {
-            if (snprintf(buf, buflen, "%s", ent->d_name) >= (int)buflen) {
-                closedir(dir);
-                errno = ENAMETOOLONG;
-                return -1;
+            if (best[0] == '\0' || strcmp(ent->d_name, best) < 0) {
+                snprintf(best, sizeof(best), "%s", ent->d_name);
             }
-            closedir(dir);
-            return 0;
         }
     }
     closedir(dir);
+    if (best[0] != '\0') {
+        if (snprintf(buf, buflen, "%s", best) >= (int)buflen) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        return 0;
+    }
     errno = ENOENT;
     return -1;
+}
+
+static int detect_online_supply(char *buf, size_t buflen)
+{
+    DIR *dir = opendir(sysfs_root());
+    struct dirent *ent;
+    char best[256] = "";
+    int best_priority = 2;
+
+    if (!dir) {
+        return -1;
+    }
+    while ((ent = readdir(dir)) != NULL) {
+        char type[64];
+        char path[512];
+        int priority;
+
+        if (ent->d_name[0] == '.' || read_supply_type(ent->d_name, type, sizeof(type)) != 0 ||
+            strcmp(type, "Battery") == 0 ||
+            path_join(path, sizeof(path), sysfs_root(), ent->d_name, "online") != 0 ||
+            access(path, R_OK) != 0) {
+            continue;
+        }
+        priority = strncmp(type, "USB", 3) == 0 ? 0 : 1;
+        if (priority < best_priority ||
+            (priority == best_priority && (best[0] == '\0' || strcmp(ent->d_name, best) < 0))) {
+            snprintf(best, sizeof(best), "%s", ent->d_name);
+            best_priority = priority;
+        }
+    }
+    closedir(dir);
+    if (best[0] == '\0') {
+        errno = ENOENT;
+        return -1;
+    }
+    if (snprintf(buf, buflen, "%s", best) >= (int)buflen) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
 }
 
 int cp_power_detect_ac_adapter(char *buf, size_t buflen)
@@ -88,7 +132,7 @@ int cp_power_detect_ac_adapter(char *buf, size_t buflen)
     if (detect_supply(buf, buflen, "Mains") == 0) {
         return 0;
     }
-    return detect_supply(buf, buflen, "USB");
+    return detect_online_supply(buf, buflen);
 }
 
 int cp_power_detect_battery(char *buf, size_t buflen)
@@ -96,7 +140,7 @@ int cp_power_detect_battery(char *buf, size_t buflen)
     return detect_supply(buf, buflen, "Battery");
 }
 
-static int resolve_battery(const struct cp_config *cfg, char *buf, size_t buflen)
+int cp_power_resolve_battery(const struct cp_config *cfg, char *buf, size_t buflen)
 {
     if (strcmp(cfg->battery, "auto") == 0) {
         return cp_power_detect_battery(buf, buflen);
@@ -108,7 +152,7 @@ static int resolve_battery(const struct cp_config *cfg, char *buf, size_t buflen
     return 0;
 }
 
-static int resolve_ac(const struct cp_config *cfg, char *buf, size_t buflen)
+int cp_power_resolve_ac_adapter(const struct cp_config *cfg, char *buf, size_t buflen)
 {
     if (strcmp(cfg->ac_adapter, "auto") == 0) {
         return cp_power_detect_ac_adapter(buf, buflen);
@@ -173,7 +217,8 @@ int cp_power_read_sample(const struct cp_config *cfg, struct cp_power_sample *sa
     char status[64];
     int online;
 
-    if (resolve_ac(cfg, ac, sizeof(ac)) != 0 || resolve_battery(cfg, bat, sizeof(bat)) != 0) {
+    if (cp_power_resolve_ac_adapter(cfg, ac, sizeof(ac)) != 0 ||
+        cp_power_resolve_battery(cfg, bat, sizeof(bat)) != 0) {
         return -1;
     }
 
@@ -214,7 +259,7 @@ static int threshold_path(const struct cp_config *cfg, char *buf, size_t buflen,
     const char *primary = start ? "charge_control_start_threshold" : "charge_control_end_threshold";
     const char *alias = start ? "charge_start_threshold" : "charge_stop_threshold";
 
-    if (resolve_battery(cfg, bat, sizeof(bat)) != 0) {
+    if (cp_power_resolve_battery(cfg, bat, sizeof(bat)) != 0) {
         return -1;
     }
     if (path_join(buf, buflen, sysfs_root(), bat, primary) != 0) {
@@ -309,7 +354,7 @@ static int tlp_set_thresholds(const struct cp_config *cfg, struct cp_thresholds 
     char stop[16];
     char *argv[] = {"tlp", "setcharge", start, stop, bat, NULL};
 
-    if (resolve_battery(cfg, bat, sizeof(bat)) != 0) {
+    if (cp_power_resolve_battery(cfg, bat, sizeof(bat)) != 0) {
         return -1;
     }
     snprintf(start, sizeof(start), "%d", thresholds.start);

@@ -27,7 +27,7 @@ int cp_run_tick(const struct cp_config *cfg, bool dry_run, struct cp_prediction 
     if (cp_store_init_schema(store, cfg) != 0) {
         goto out;
     }
-    if (cp_store_insert_sample(store, &sample) != 0) {
+    if (cp_store_record_sample(store, cfg, &sample) != 0) {
         goto out;
     }
     if (cp_store_get_unplug_events(store, cfg->history_days, &history) != 0) {

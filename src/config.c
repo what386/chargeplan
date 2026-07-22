@@ -52,7 +52,7 @@ int cp_backend_from_string(const char *value, enum cp_threshold_backend *out)
 void cp_config_defaults(struct cp_config *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    copy_string(cfg->battery, sizeof(cfg->battery), "BAT0");
+    copy_string(cfg->battery, sizeof(cfg->battery), "auto");
     copy_string(cfg->ac_adapter, sizeof(cfg->ac_adapter), "auto");
     cfg->normal_thresholds.start = 75;
     cfg->normal_thresholds.stop = 80;
@@ -67,7 +67,6 @@ void cp_config_defaults(struct cp_config *cfg)
     cfg->event_debounce_ms = 750;
     cfg->backend = CP_BACKEND_AUTO;
     copy_string(cfg->config_path, sizeof(cfg->config_path), "/etc/chargeplan/config");
-    copy_string(cfg->state_dir, sizeof(cfg->state_dir), "/var/lib/chargeplan");
     copy_string(cfg->db_path, sizeof(cfg->db_path), "/var/lib/chargeplan/chargeplan.db");
 }
 
@@ -120,9 +119,6 @@ static int apply_key_value(struct cp_config *cfg, const char *key, const char *v
     if (strcmp(key, "backend") == 0) {
         return cp_backend_from_string(value, &cfg->backend);
     }
-    if (strcmp(key, "state_dir") == 0) {
-        return copy_string(cfg->state_dir, sizeof(cfg->state_dir), value);
-    }
     if (strcmp(key, "db_path") == 0) {
         return copy_string(cfg->db_path, sizeof(cfg->db_path), value);
     }
@@ -135,6 +131,7 @@ int cp_config_load(struct cp_config *cfg, const char *path)
     FILE *f;
     char line[512];
     const char *actual_path = path ? path : cfg->config_path;
+    unsigned long line_number = 0;
 
     if (path && copy_string(cfg->config_path, sizeof(cfg->config_path), path) != 0) {
         return -1;
@@ -149,16 +146,25 @@ int cp_config_load(struct cp_config *cfg, const char *path)
     }
 
     while (fgets(line, sizeof(line), f)) {
-        char *trimmed = cp_trim(line);
+        char *trimmed;
         char *eq;
         char *key;
         char *value;
 
+        line_number++;
+        if (!strchr(line, '\n') && strlen(line) == sizeof(line) - 1) {
+            fprintf(stderr, "chargeplan: config %s:%lu: line is too long\n", actual_path, line_number);
+            fclose(f);
+            errno = EOVERFLOW;
+            return -1;
+        }
+        trimmed = cp_trim(line);
         if (*trimmed == '\0' || *trimmed == '#') {
             continue;
         }
         eq = strchr(trimmed, '=');
         if (!eq) {
+            fprintf(stderr, "chargeplan: config %s:%lu: expected key=value\n", actual_path, line_number);
             fclose(f);
             errno = EINVAL;
             return -1;
@@ -167,7 +173,12 @@ int cp_config_load(struct cp_config *cfg, const char *path)
         key = cp_trim(trimmed);
         value = cp_trim(eq + 1);
         if (apply_key_value(cfg, key, value) != 0) {
+            int saved_errno = errno;
+
+            fprintf(stderr, "chargeplan: config %s:%lu: invalid key or value for '%s'\n",
+                actual_path, line_number, key);
             fclose(f);
+            errno = saved_errno;
             return -1;
         }
     }
@@ -200,6 +211,11 @@ int cp_config_validate(const struct cp_config *cfg)
     }
     if (validate_thresholds(cfg->normal_thresholds) != 0 ||
         validate_thresholds(cfg->full_thresholds) != 0) {
+        return -1;
+    }
+    if (cfg->normal_thresholds.start > cfg->full_thresholds.start ||
+        cfg->normal_thresholds.stop > cfg->full_thresholds.stop) {
+        errno = EINVAL;
         return -1;
     }
     if (cfg->prep_window_minutes <= 0 || cfg->min_unplug_samples <= 0 ||
@@ -238,6 +254,5 @@ void cp_config_print(const struct cp_config *cfg)
     printf("event_debounce_ms=%d\n", cfg->event_debounce_ms);
     printf("backend=%s\n", cp_backend_string(cfg->backend));
     printf("config_path=%s\n", cfg->config_path);
-    printf("state_dir=%s\n", cfg->state_dir);
     printf("db_path=%s\n", cfg->db_path);
 }

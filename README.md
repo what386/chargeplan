@@ -74,7 +74,7 @@ scripts/uninstall.sh
 ```sh
 chargeplan status
 chargeplan predict
-chargeplan ready
+chargeplan ready list
 chargeplan report
 chargeplan tick
 chargeplan daemon
@@ -86,7 +86,7 @@ chargeplan help
 
 - `status` reads current AC, capacity, battery status, thresholds, and backend.
 - `predict` is read-only. It reads current power state and existing history, then reports the prediction.
-- `ready` stores user-entered battery-ready targets that bias future predictions.
+- `ready` adds, lists, removes, or clears user-entered targets that bias future predictions.
 - `report` is read-only. It prints a terminal report with unplug history, charge-rate observations, and current prediction.
 - `tick` records one sample, updates unplug history, predicts, and applies thresholds unless `--dry-run` is set.
 - `daemon` runs the service loop using udev events, scheduled prediction wakeups, and a periodic heartbeat.
@@ -97,16 +97,19 @@ chargeplan help
 Examples:
 
 ```sh
-chargeplan ready --at 4PM --on friday
-chargeplan ready --at 8:30AM --on weekdays
-chargeplan ready --at 2PM --on weekends
-chargeplan ready --cron '30 16 * * 1-5'
+chargeplan ready add --at 4PM --on friday
+chargeplan ready add --at 8:30AM --on weekdays
+chargeplan ready add --at 2PM --on weekends
+chargeplan ready add --cron '30 16 * * 1,3,5'
+chargeplan ready list
+chargeplan ready remove 3
+chargeplan ready clear
 ```
 
 Global options:
 
 ```sh
-chargeplan [--config PATH] [--dry-run] [--verbose] COMMAND
+chargeplan [--config PATH] [--dry-run] COMMAND
 ```
 
 ## Configuration
@@ -120,7 +123,7 @@ Default config path:
 Example:
 
 ```ini
-battery=BAT0
+battery=auto
 ac_adapter=auto
 
 normal_start=75
@@ -157,7 +160,9 @@ Default database path:
 
 The database stores raw power samples, optional charging context, observed charge rates, and derived unplug events. Unplug events are derived when AC changes from online to offline, and include local weekday and minute-of-day so the predictor can learn human schedule patterns.
 
-Battery-ready inputs are stored separately so the predictor can learn a user-declared schedule and gradually tune it using real unplug events. Weekly `--at`/`--on` inputs expand into one row per weekday/time combination, while `--cron` expressions are stored verbatim and evaluated when predicting.
+Battery-ready inputs are stored separately so the predictor can learn a user-declared schedule and gradually tune it using real unplug events. Weekly `--at`/`--on` inputs expand into one row per weekday/time combination, while each `--cron` value is stored verbatim and evaluated when predicting. Use `ready list`, `ready remove`, and `ready clear` to manage saved targets. The legacy `ready --at/--on/--cron` spelling remains an alias for `ready add`.
+
+Raw power samples older than `history_days` are pruned after successful ticks. Compact unplug events and ready targets are retained, so increasing the history window later can reuse derived unplug history.
 
 When the kernel exposes the fields, samples include:
 
@@ -198,6 +203,8 @@ If recent charge-rate observations exist, chargeplan adjusts the prep window dyn
 - `charge_rate_safety_minutes` is added to the estimate so the schedule is not cut too close
 
 Without usable charge-rate data, chargeplan falls back to `prep_window_minutes`.
+
+Time-of-day statistics are circular, so observations around midnight remain one cluster. Chargeplan evaluates learned weekday windows across day boundaries and keeps full-charge mode active for a 30-minute grace period after a predicted or declared target.
 
 ## Report
 

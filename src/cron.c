@@ -20,8 +20,14 @@ static int parse_numeric_field(const char *expr, int min, int max, bool *allowed
     char *save = NULL;
     char *token;
     int range_size = max - min + 1;
+    bool found = false;
 
-    memset(allowed, 0, (size_t)range_size * sizeof(*allowed));
+    memset(allowed, 0, (size_t)(max + 1) * sizeof(*allowed));
+    if (!expr || *expr == '\0' || expr[0] == ',' || expr[strlen(expr) - 1] == ',' ||
+        strstr(expr, ",,") != NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     if (snprintf(buf, sizeof(buf), "%s", expr) >= (int)sizeof(buf)) {
         errno = ENAMETOOLONG;
         return -1;
@@ -73,16 +79,18 @@ static int parse_numeric_field(const char *expr, int min, int max, bool *allowed
         }
 
         for (int value = start; value <= end; value += step) {
-            int index = value - min;
-
-            if (index < 0 || index >= range_size) {
+            if (value < min || value > max) {
                 errno = ERANGE;
                 return -1;
             }
-            allowed[index] = true;
+            allowed[value] = true;
+            found = true;
         }
     }
-
+    if (!found) {
+        errno = EINVAL;
+        return -1;
+    }
     return 0;
 }
 
@@ -91,9 +99,15 @@ static int parse_weekday_field(const char *expr, struct cp_cron_schedule *schedu
     char buf[128];
     char *save = NULL;
     char *token;
+    bool found = false;
 
     memset(schedule->day_of_week, 0, sizeof(schedule->day_of_week));
     schedule->dow_any = false;
+    if (!expr || *expr == '\0' || expr[0] == ',' || expr[strlen(expr) - 1] == ',' ||
+        strstr(expr, ",,") != NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     if (snprintf(buf, sizeof(buf), "%s", expr) >= (int)sizeof(buf)) {
         errno = ENAMETOOLONG;
         return -1;
@@ -134,6 +148,7 @@ static int parse_weekday_field(const char *expr, struct cp_cron_schedule *schedu
                         return -1;
                     }
                     schedule->day_of_week[index] = true;
+                    found = true;
                 }
             }
             continue;
@@ -165,9 +180,13 @@ static int parse_weekday_field(const char *expr, struct cp_cron_schedule *schedu
                 return -1;
             }
             schedule->day_of_week[index] = true;
+            found = true;
         }
     }
-
+    if (!found && !schedule->dow_any) {
+        errno = EINVAL;
+        return -1;
+    }
     return 0;
 }
 
@@ -247,18 +266,103 @@ int cp_cron_parse(const char *expr, struct cp_cron_schedule *schedule)
 
 time_t cp_cron_next_occurrence(const struct cp_cron_schedule *schedule, time_t start)
 {
-    time_t candidate = start - (start % 60);
-    struct tm tmv;
+    time_t threshold = start - (start % 60);
 
-    if (candidate < start) {
-        candidate += 60;
+    if (threshold < start) {
+        threshold += 60;
     }
-    for (int i = 0; i < 366 * 24 * 60; i++, candidate += 60) {
-        if (!localtime_r(&candidate, &tmv)) {
+    for (int day = 0; day < 5 * 366; day++) {
+        time_t day_start = threshold;
+        struct tm expected;
+
+        if (!localtime_r(&day_start, &expected)) {
             return 0;
         }
-        if (cron_matches(schedule, &tmv)) {
-            return candidate;
+        expected.tm_sec = 0;
+        expected.tm_min = 0;
+        expected.tm_hour = 0;
+        expected.tm_mday += day;
+        expected.tm_isdst = -1;
+        day_start = mktime(&expected);
+        if (day_start == (time_t)-1 || !localtime_r(&day_start, &expected)) {
+            return 0;
+        }
+        for (int hour = 0; hour < 24; hour++) {
+            if (!schedule->hour[hour]) {
+                continue;
+            }
+            for (int minute = 0; minute < 60; minute++) {
+                struct tm candidate_tm = expected;
+                struct tm actual;
+                time_t candidate;
+
+                if (!schedule->minute[minute]) {
+                    continue;
+                }
+                candidate_tm.tm_hour = hour;
+                candidate_tm.tm_min = minute;
+                candidate_tm.tm_sec = 0;
+                candidate_tm.tm_isdst = -1;
+                candidate = mktime(&candidate_tm);
+                if (candidate < threshold || candidate == (time_t)-1 ||
+                    !localtime_r(&candidate, &actual) ||
+                    actual.tm_year != expected.tm_year || actual.tm_mon != expected.tm_mon ||
+                    actual.tm_mday != expected.tm_mday || !cron_matches(schedule, &actual)) {
+                    continue;
+                }
+                return candidate;
+            }
+        }
+    }
+    errno = ENOENT;
+    return 0;
+}
+
+time_t cp_cron_previous_occurrence(const struct cp_cron_schedule *schedule, time_t start)
+{
+    time_t threshold = start - (start % 60);
+
+    for (int day = 0; day < 5 * 366; day++) {
+        time_t day_start = threshold;
+        struct tm expected;
+
+        if (!localtime_r(&day_start, &expected)) {
+            return 0;
+        }
+        expected.tm_sec = 0;
+        expected.tm_min = 0;
+        expected.tm_hour = 0;
+        expected.tm_mday -= day;
+        expected.tm_isdst = -1;
+        day_start = mktime(&expected);
+        if (day_start == (time_t)-1 || !localtime_r(&day_start, &expected)) {
+            return 0;
+        }
+        for (int hour = 23; hour >= 0; hour--) {
+            if (!schedule->hour[hour]) {
+                continue;
+            }
+            for (int minute = 59; minute >= 0; minute--) {
+                struct tm candidate_tm = expected;
+                struct tm actual;
+                time_t candidate;
+
+                if (!schedule->minute[minute]) {
+                    continue;
+                }
+                candidate_tm.tm_hour = hour;
+                candidate_tm.tm_min = minute;
+                candidate_tm.tm_sec = 0;
+                candidate_tm.tm_isdst = -1;
+                candidate = mktime(&candidate_tm);
+                if (candidate > threshold || candidate == (time_t)-1 ||
+                    !localtime_r(&candidate, &actual) ||
+                    actual.tm_year != expected.tm_year || actual.tm_mon != expected.tm_mon ||
+                    actual.tm_mday != expected.tm_mday || !cron_matches(schedule, &actual)) {
+                    continue;
+                }
+                return candidate;
+            }
         }
     }
     errno = ENOENT;

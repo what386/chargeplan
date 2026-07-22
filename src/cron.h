@@ -16,5 +16,6 @@ struct cp_cron_schedule {
 
 int cp_cron_parse(const char *expr, struct cp_cron_schedule *schedule);
 time_t cp_cron_next_occurrence(const struct cp_cron_schedule *schedule, time_t start);
+time_t cp_cron_previous_occurrence(const struct cp_cron_schedule *schedule, time_t start);
 
 #endif

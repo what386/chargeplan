@@ -8,6 +8,13 @@ ConfigurationDirectory=chargeplan
 UMask=0022
 ExecStart=@BINDIR@/chargeplan daemon
 Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LockPersonality=yes
+RestrictSUIDSGID=yes
 
 [Install]
 WantedBy=multi-user.target

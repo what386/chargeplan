@@ -3,6 +3,8 @@
 #include "daemon.h"
 
 #include "main.h"
+#include "power.h"
+#include "predictor.h"
 
 #include <errno.h>
 #include <libudev.h>
@@ -55,13 +57,26 @@ static void drain_udev(struct udev_monitor *monitor)
     }
 }
 
-static int run_and_schedule(const struct cp_config *cfg, bool dry_run, int timer_fd)
+static int run_and_schedule(
+    const struct cp_config *cfg,
+    bool dry_run,
+    int timer_fd,
+    enum cp_charge_mode *last_mode,
+    bool *have_last_mode
+)
 {
     struct cp_prediction prediction;
     time_t wakeup;
 
     if (cp_run_tick(cfg, dry_run, &prediction) != 0) {
         return -1;
+    }
+    if (!*have_last_mode || prediction.mode != *last_mode) {
+        fprintf(stderr, "chargeplan: daemon: mode=%s state=%s reason=%s\n",
+            cp_charge_mode_string(prediction.mode),
+            cp_prediction_state_string(prediction.state), prediction.reason);
+        *last_mode = prediction.mode;
+        *have_last_mode = true;
     }
     if (next_daemon_wakeup(cfg, &prediction, &wakeup) != 0) {
         return -1;
@@ -78,6 +93,10 @@ int cp_daemon_run(const struct cp_config *cfg, bool dry_run)
     int timer_fd = -1;
     int monitor_fd;
     int rc = -1;
+    enum cp_charge_mode last_mode = CP_MODE_NORMAL;
+    bool have_last_mode = false;
+    char battery[32];
+    char ac_adapter[32];
 
     sigemptyset(&mask);
     sigaddset(&mask, SIGINT);
@@ -111,8 +130,21 @@ int cp_daemon_run(const struct cp_config *cfg, bool dry_run)
         goto out;
     }
     monitor_fd = udev_monitor_get_fd(monitor);
+    if (monitor_fd < 0) {
+        errno = EIO;
+        goto out;
+    }
 
-    if (run_and_schedule(cfg, dry_run, timer_fd) != 0) {
+    if (cp_power_resolve_battery(cfg, battery, sizeof(battery)) == 0 &&
+        cp_power_resolve_ac_adapter(cfg, ac_adapter, sizeof(ac_adapter)) == 0) {
+        fprintf(stderr, "chargeplan: daemon: battery=%s ac_adapter=%s backend=%s\n",
+            battery, ac_adapter,
+            cfg->backend == CP_BACKEND_AUTO
+                ? (cp_power_sysfs_thresholds_available(cfg) ? "sysfs" : "tlp")
+                : cp_backend_string(cfg->backend));
+    }
+
+    if (run_and_schedule(cfg, dry_run, timer_fd, &last_mode, &have_last_mode) != 0) {
         goto out;
     }
 
@@ -134,22 +166,33 @@ int cp_daemon_run(const struct cp_config *cfg, bool dry_run)
             rc = 0;
             goto out;
         }
-        if (fds[0].revents & POLLIN) {
-            if (cfg->event_debounce_ms > 0) {
-                (void)poll(NULL, 0, cfg->event_debounce_ms);
-            }
-            drain_udev(monitor);
-            if (run_and_schedule(cfg, dry_run, timer_fd) != 0) {
-                goto out;
-            }
+        if ((fds[0].revents | fds[1].revents | fds[2].revents) & (POLLERR | POLLHUP | POLLNVAL)) {
+            errno = EIO;
+            goto out;
         }
-        if (fds[1].revents & POLLIN) {
-            unsigned long long expirations;
+        {
+            bool should_run = false;
 
-            if (read(timer_fd, &expirations, sizeof(expirations)) < 0) {
-                goto out;
+            if (fds[0].revents & POLLIN) {
+                if (cfg->event_debounce_ms > 0) {
+                    (void)poll(NULL, 0, cfg->event_debounce_ms);
+                }
+                drain_udev(monitor);
+                should_run = true;
             }
-            if (run_and_schedule(cfg, dry_run, timer_fd) != 0) {
+            if (fds[1].revents & POLLIN) {
+                unsigned long long expirations;
+                ssize_t nread;
+
+                nread = read(timer_fd, &expirations, sizeof(expirations));
+                if (nread != (ssize_t)sizeof(expirations)) {
+                    goto out;
+                }
+                should_run = true;
+            }
+            if (should_run && run_and_schedule(
+                    cfg, dry_run, timer_fd, &last_mode, &have_last_mode
+                ) != 0) {
                 goto out;
             }
         }

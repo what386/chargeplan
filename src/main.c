@@ -62,6 +62,8 @@ static int run_status(const struct cp_config *cfg)
     struct cp_thresholds thresholds;
     bool have_thresholds;
     const char *backend = cp_backend_string(cfg->backend);
+    char battery[32];
+    char ac_adapter[32];
 
     if (cp_power_read_sample(cfg, &sample) != 0) {
         return -1;
@@ -71,7 +73,12 @@ static int run_status(const struct cp_config *cfg)
         backend = cp_power_sysfs_thresholds_available(cfg) ? "sysfs" : "tlp";
     }
 
-    printf("Battery: %s\n", cfg->battery);
+    if (cp_power_resolve_battery(cfg, battery, sizeof(battery)) != 0 ||
+        cp_power_resolve_ac_adapter(cfg, ac_adapter, sizeof(ac_adapter)) != 0) {
+        return -1;
+    }
+    printf("Battery: %s\n", battery);
+    printf("AC adapter: %s\n", ac_adapter);
     printf("AC: %s\n", sample.ac_online ? "online" : "offline");
     printf("Capacity: %d%%\n", sample.capacity);
     print_status_line(&sample, &thresholds, have_thresholds);
