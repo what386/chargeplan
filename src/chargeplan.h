@@ -32,6 +32,20 @@ enum cp_prediction_state {
     CP_PREDICTION_NOT_APPLICABLE
 };
 
+enum cp_prediction_source {
+    CP_PREDICTION_SOURCE_NONE,
+    CP_PREDICTION_SOURCE_READY_TARGET,
+    CP_PREDICTION_SOURCE_WEEKDAY_HISTORY,
+    CP_PREDICTION_SOURCE_GLOBAL_FALLBACK
+};
+
+enum cp_charge_rate_source {
+    CP_CHARGE_RATE_NONE,
+    CP_CHARGE_RATE_LIVE,
+    CP_CHARGE_RATE_OBSERVED,
+    CP_CHARGE_RATE_CONSERVATIVE
+};
+
 enum cp_ready_target_kind {
     CP_READY_TARGET_WEEKLY,
     CP_READY_TARGET_CRON
@@ -50,6 +64,9 @@ struct cp_power_sample {
     int power_now_uw;
     int energy_now_uwh;
     int energy_full_uwh;
+    int current_now_ua;
+    int charge_now_uah;
+    int charge_full_uah;
     int charge_rate_percent_per_hour;
 };
 
@@ -94,6 +111,16 @@ struct cp_prediction {
     bool threshold_reached;
     char reason[128];
     time_t next_wakeup;
+    enum cp_prediction_source source;
+    time_t target_time;
+    time_t raw_target_time;
+    size_t sample_count;
+    int deviation_minutes;
+    int prep_minutes;
+    int charge_rate_percent_per_hour;
+    enum cp_charge_rate_source charge_rate_source;
+    bool adapted;
+    bool evidence_reliable;
 };
 
 #endif

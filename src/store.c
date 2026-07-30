@@ -24,6 +24,7 @@ struct cp_store {
 static int begin_immediate(struct cp_store *store);
 static int commit_transaction(struct cp_store *store);
 static void rollback_transaction(struct cp_store *store);
+static int schema_version(struct cp_store *store, int *version);
 
 static int sqlite_rc(sqlite3 *db, int rc, const char *op)
 {
@@ -74,10 +75,27 @@ int cp_store_open(const struct cp_config *cfg, struct cp_store **store)
 
 int cp_store_open_readonly(const struct cp_config *cfg, struct cp_store **store)
 {
+    int version = 0;
+
     if (access(cfg->db_path, F_OK) != 0) {
         return -1;
     }
-    return store_open_flags(cfg, store, SQLITE_OPEN_READONLY);
+    if (store_open_flags(cfg, store, SQLITE_OPEN_READONLY) != 0) {
+        return -1;
+    }
+    if (schema_version(*store, &version) != 0) {
+        cp_store_close(*store);
+        *store = NULL;
+        return -1;
+    }
+    if (version > 4) {
+        fprintf(stderr, "chargeplan: database schema version %d is newer than supported version 4\n", version);
+        cp_store_close(*store);
+        *store = NULL;
+        errno = EPROTONOSUPPORT;
+        return -1;
+    }
+    return 0;
 }
 
 void cp_store_close(struct cp_store *store)
@@ -145,6 +163,9 @@ static int ensure_sample_columns(struct cp_store *store)
     return ensure_sample_column(store, "power_now_uw", "power_now_uw INTEGER") == 0 &&
            ensure_sample_column(store, "energy_now_uwh", "energy_now_uwh INTEGER") == 0 &&
            ensure_sample_column(store, "energy_full_uwh", "energy_full_uwh INTEGER") == 0 &&
+           ensure_sample_column(store, "current_now_ua", "current_now_ua INTEGER") == 0 &&
+           ensure_sample_column(store, "charge_now_uah", "charge_now_uah INTEGER") == 0 &&
+           ensure_sample_column(store, "charge_full_uah", "charge_full_uah INTEGER") == 0 &&
            ensure_sample_column(store, "charge_rate_percent_per_hour", "charge_rate_percent_per_hour INTEGER") == 0
         ? 0
         : -1;
@@ -185,7 +206,7 @@ int cp_store_init_schema(struct cp_store *store, const struct cp_config *cfg)
     int version = 0;
 
     (void)cfg;
-    rc = sqlite3_exec(store->db, "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL", NULL, NULL, &errmsg);
+    rc = sqlite3_exec(store->db, "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE", NULL, NULL, &errmsg);
     if (rc != SQLITE_OK) {
         fprintf(stderr, "chargeplan: sqlite connection setup: %s\n",
             errmsg ? errmsg : sqlite3_errmsg(store->db));
@@ -207,8 +228,8 @@ int cp_store_init_schema(struct cp_store *store, const struct cp_config *cfg)
     if (schema_version(store, &version) != 0) {
         goto rollback;
     }
-    if (version > 3) {
-        fprintf(stderr, "chargeplan: database schema version %d is newer than supported version 3\n", version);
+    if (version > 4) {
+        fprintf(stderr, "chargeplan: database schema version %d is newer than supported version 4\n", version);
         errno = EPROTONOSUPPORT;
         goto rollback;
     }
@@ -233,7 +254,7 @@ int cp_store_init_schema(struct cp_store *store, const struct cp_config *cfg)
     errmsg = NULL;
     rc = sqlite3_exec(
         store->db,
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '3')",
+        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '4')",
         NULL,
         NULL,
         &errmsg
@@ -282,7 +303,9 @@ int cp_store_get_last_sample(struct cp_store *store, struct cp_power_sample *sam
     static const char *sql =
         "SELECT timestamp, ac_online, capacity, status, "
         "COALESCE(power_now_uw, 0), COALESCE(energy_now_uwh, 0), "
-        "COALESCE(energy_full_uwh, 0), COALESCE(charge_rate_percent_per_hour, 0) "
+        "COALESCE(energy_full_uwh, 0), COALESCE(current_now_ua, 0), "
+        "COALESCE(charge_now_uah, 0), COALESCE(charge_full_uah, 0), "
+        "COALESCE(charge_rate_percent_per_hour, 0) "
         "FROM samples ORDER BY timestamp DESC, id DESC LIMIT 1";
     sqlite3_stmt *stmt = NULL;
     int rc;
@@ -303,7 +326,10 @@ int cp_store_get_last_sample(struct cp_store *store, struct cp_power_sample *sam
         sample->power_now_uw = sqlite3_column_int(stmt, 4);
         sample->energy_now_uwh = sqlite3_column_int(stmt, 5);
         sample->energy_full_uwh = sqlite3_column_int(stmt, 6);
-        sample->charge_rate_percent_per_hour = sqlite3_column_int(stmt, 7);
+        sample->current_now_ua = sqlite3_column_int(stmt, 7);
+        sample->charge_now_uah = sqlite3_column_int(stmt, 8);
+        sample->charge_full_uah = sqlite3_column_int(stmt, 9);
+        sample->charge_rate_percent_per_hour = sqlite3_column_int(stmt, 10);
         *found = true;
     } else if (rc != SQLITE_DONE) {
         sqlite3_finalize(stmt);
@@ -361,6 +387,9 @@ static double sample_percent(const struct cp_power_sample *sample)
     if (sample->energy_now_uwh > 0 && sample->energy_full_uwh > 0) {
         return ((double)sample->energy_now_uwh * 100.0) / (double)sample->energy_full_uwh;
     }
+    if (sample->charge_now_uah > 0 && sample->charge_full_uah > 0) {
+        return ((double)sample->charge_now_uah * 100.0) / (double)sample->charge_full_uah;
+    }
     return (double)sample->capacity;
 }
 
@@ -413,8 +442,9 @@ static int insert_sample(
     static const char *sql =
         "INSERT INTO samples "
         "(timestamp, ac_online, capacity, status, power_now_uw, energy_now_uwh, "
-        "energy_full_uwh, charge_rate_percent_per_hour) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+        "energy_full_uwh, current_now_ua, charge_now_uah, charge_full_uah, "
+        "charge_rate_percent_per_hour) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     sqlite3_stmt *stmt = NULL;
     struct cp_power_sample previous;
     struct cp_power_sample saved = *sample;
@@ -439,7 +469,10 @@ static int insert_sample(
     bind_optional_int(stmt, 5, saved.power_now_uw);
     bind_optional_int(stmt, 6, saved.energy_now_uwh);
     bind_optional_int(stmt, 7, saved.energy_full_uwh);
-    bind_optional_int(stmt, 8, saved.charge_rate_percent_per_hour);
+    bind_optional_int(stmt, 8, saved.current_now_ua);
+    bind_optional_int(stmt, 9, saved.charge_now_uah);
+    bind_optional_int(stmt, 10, saved.charge_full_uah);
+    bind_optional_int(stmt, 11, saved.charge_rate_percent_per_hour);
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     if (sqlite_rc(store->db, rc, "insert sample") != 0) {

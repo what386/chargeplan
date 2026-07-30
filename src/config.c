@@ -63,6 +63,9 @@ void cp_config_defaults(struct cp_config *cfg)
     cfg->max_unplug_stdev_minutes = 60;
     cfg->history_days = 60;
     cfg->charge_rate_safety_minutes = 20;
+    cfg->recency_half_life_days = 21;
+    cfg->ready_match_window_minutes = 180;
+    cfg->ready_max_shift_minutes = 90;
     cfg->daemon_tick_minutes = 5;
     cfg->event_debounce_ms = 750;
     cfg->backend = CP_BACKEND_AUTO;
@@ -109,6 +112,15 @@ static int apply_key_value(struct cp_config *cfg, const char *key, const char *v
     }
     if (strcmp(key, "charge_rate_safety_minutes") == 0) {
         return cp_parse_int(value, 0, 240, &cfg->charge_rate_safety_minutes);
+    }
+    if (strcmp(key, "recency_half_life_days") == 0) {
+        return cp_parse_int(value, 1, 3650, &cfg->recency_half_life_days);
+    }
+    if (strcmp(key, "ready_match_window_minutes") == 0) {
+        return cp_parse_int(value, 1, 720, &cfg->ready_match_window_minutes);
+    }
+    if (strcmp(key, "ready_max_shift_minutes") == 0) {
+        return cp_parse_int(value, 0, 720, &cfg->ready_max_shift_minutes);
     }
     if (strcmp(key, "daemon_tick_minutes") == 0) {
         return cp_parse_int(value, 1, 1440, &cfg->daemon_tick_minutes);
@@ -222,7 +234,11 @@ int cp_config_validate(const struct cp_config *cfg)
         cfg->history_days <= 0 || cfg->daemon_tick_minutes <= 0 ||
         cfg->event_debounce_ms < 0 ||
         cfg->max_unplug_stdev_minutes < 0 ||
-        cfg->charge_rate_safety_minutes < 0) {
+        cfg->charge_rate_safety_minutes < 0 ||
+        cfg->recency_half_life_days <= 0 ||
+        cfg->ready_match_window_minutes <= 0 ||
+        cfg->ready_max_shift_minutes < 0 ||
+        cfg->ready_max_shift_minutes > cfg->ready_match_window_minutes) {
         errno = EINVAL;
         return -1;
     }
@@ -250,6 +266,9 @@ void cp_config_print(const struct cp_config *cfg)
     printf("max_unplug_stdev_minutes=%d\n", cfg->max_unplug_stdev_minutes);
     printf("history_days=%d\n", cfg->history_days);
     printf("charge_rate_safety_minutes=%d\n", cfg->charge_rate_safety_minutes);
+    printf("recency_half_life_days=%d\n", cfg->recency_half_life_days);
+    printf("ready_match_window_minutes=%d\n", cfg->ready_match_window_minutes);
+    printf("ready_max_shift_minutes=%d\n", cfg->ready_max_shift_minutes);
     printf("daemon_tick_minutes=%d\n", cfg->daemon_tick_minutes);
     printf("event_debounce_ms=%d\n", cfg->event_debounce_ms);
     printf("backend=%s\n", cp_backend_string(cfg->backend));

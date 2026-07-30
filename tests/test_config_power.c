@@ -22,6 +22,9 @@ static void test_config_defaults_and_validation(void)
     CHECK(cfg.full_thresholds.start == 95);
     CHECK(cfg.full_thresholds.stop == 100);
     CHECK(cfg.charge_rate_safety_minutes == 20);
+    CHECK(cfg.recency_half_life_days == 21);
+    CHECK(cfg.ready_match_window_minutes == 180);
+    CHECK(cfg.ready_max_shift_minutes == 90);
     CHECK(cfg.daemon_tick_minutes == 5);
     CHECK(strcmp(cfg.config_path, "/etc/chargeplan/config") == 0);
     CHECK(strcmp(cfg.db_path, "/var/lib/chargeplan/chargeplan.db") == 0);
@@ -34,6 +37,10 @@ static void test_config_defaults_and_validation(void)
     cp_config_defaults(&cfg);
     cfg.normal_thresholds.stop = 100;
     cfg.full_thresholds.stop = 95;
+    CHECK(cp_config_validate(&cfg) != 0);
+
+    cp_config_defaults(&cfg);
+    cfg.ready_max_shift_minutes = cfg.ready_match_window_minutes + 1;
     CHECK(cp_config_validate(&cfg) != 0);
 }
 
@@ -51,6 +58,9 @@ static void test_config_file_parse(void)
         "ac_adapter=AC\n"
         "normal_start=70\n"
         "normal_stop=79\n"
+        "recency_half_life_days=14\n"
+        "ready_match_window_minutes=240\n"
+        "ready_max_shift_minutes=45\n"
         "daemon_tick_minutes=10\n"
         "backend=sysfs\n"
     );
@@ -61,6 +71,9 @@ static void test_config_file_parse(void)
     CHECK(strcmp(cfg.ac_adapter, "AC") == 0);
     CHECK(cfg.normal_thresholds.start == 70);
     CHECK(cfg.normal_thresholds.stop == 79);
+    CHECK(cfg.recency_half_life_days == 14);
+    CHECK(cfg.ready_match_window_minutes == 240);
+    CHECK(cfg.ready_max_shift_minutes == 45);
     CHECK(cfg.daemon_tick_minutes == 10);
     CHECK(cfg.backend == CP_BACKEND_SYSFS);
 }
@@ -90,6 +103,9 @@ static void test_power_fake_sysfs(void)
     CHECK(sample.power_now_uw == 45000000);
     CHECK(sample.energy_now_uwh == 30000000);
     CHECK(sample.energy_full_uwh == 60000000);
+    CHECK(sample.current_now_ua == 3000000);
+    CHECK(sample.charge_now_uah == 25000000);
+    CHECK(sample.charge_full_uah == 50000000);
     CHECK(cp_power_get_thresholds(&cfg, &thresholds) == 0);
     CHECK(thresholds.start == 75);
     CHECK(thresholds.stop == 80);

@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS metadata (
 );
 
 INSERT OR IGNORE INTO metadata (key, value)
-VALUES ('schema_version', '3');
+VALUES ('schema_version', '4');
 
 CREATE TABLE IF NOT EXISTS samples (
     id INTEGER PRIMARY KEY,
@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS samples (
     power_now_uw INTEGER,
     energy_now_uwh INTEGER,
     energy_full_uwh INTEGER,
+    current_now_ua INTEGER,
+    charge_now_uah INTEGER,
+    charge_full_uah INTEGER,
     charge_rate_percent_per_hour INTEGER
 );
 

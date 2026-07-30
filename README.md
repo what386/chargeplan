@@ -8,6 +8,7 @@ The default behavior is conservative:
 - full-prep mode: `95/100`
 - minimum unplug samples before a same-weekday prediction: `3`
 - prediction history window: `60` days
+- prediction recency half-life: `21` days
 - charge-rate safety margin: `20` minutes
 - daemon heartbeat: `5` minutes
 
@@ -137,6 +138,9 @@ min_unplug_samples=3
 max_unplug_stdev_minutes=60
 history_days=60
 charge_rate_safety_minutes=20
+recency_half_life_days=21
+ready_match_window_minutes=180
+ready_max_shift_minutes=90
 
 daemon_tick_minutes=5
 event_debounce_ms=750
@@ -160,7 +164,9 @@ Default database path:
 
 The database stores raw power samples, optional charging context, observed charge rates, and derived unplug events. Unplug events are derived when AC changes from online to offline, and include local weekday and minute-of-day so the predictor can learn human schedule patterns.
 
-Battery-ready inputs are stored separately so the predictor can learn a user-declared schedule and gradually tune it using real unplug events. Weekly `--at`/`--on` inputs expand into one row per weekday/time combination, while each `--cron` value is stored verbatim and evaluated when predicting. Use `ready list`, `ready remove`, and `ready clear` to manage saved targets. The legacy `ready --at/--on/--cron` spelling remains an alias for `ready add`.
+Battery-ready inputs are stored separately so the predictor can learn a user-declared schedule and gradually tune it using real unplug events. Each observed unplug is assigned to its nearest declared occurrence within `ready_match_window_minutes`, so multiple targets on the same weekday learn independently. Reliable observations may move a target earlier or later by at most `ready_max_shift_minutes`. With too little or inconsistent evidence, the declared time remains unchanged.
+
+When ready targets exist, they remain authoritative: unmatched history does not create extra full-charge windows. Weekly `--at`/`--on` inputs expand into one row per weekday/time combination, while each `--cron` value is stored verbatim and evaluated when predicting. Use `ready list`, `ready remove`, and `ready clear` to manage saved targets. The legacy `ready --at/--on/--cron` spelling remains an alias for `ready add`.
 
 Raw power samples older than `history_days` are pruned after successful ticks. Compact unplug events and ready targets are retained, so increasing the history window later can reuse derived unplug history.
 
@@ -169,6 +175,9 @@ When the kernel exposes the fields, samples include:
 - `power_now_uw`
 - `energy_now_uwh`
 - `energy_full_uwh`
+- `current_now_ua`
+- `charge_now_uah`
+- `charge_full_uah`
 - `charge_rate_percent_per_hour`
 
 Ready targets are stored in a separate table with the original weekday/minute rows and raw cron expressions.
@@ -194,7 +203,9 @@ States:
 - `unreliable`: history exists but is too inconsistent.
 - `not-applicable`: prediction is not useful in the current power state.
 
-While warming up, chargeplan can fall back to all weekdays if the current weekday does not yet have enough samples. These fallback predictions have lower confidence and include `warming up` in the reason.
+Chargeplan can learn up to three distinct unplug windows per weekday, such as midday and evening routines, rather than collapsing the whole day into one median. It uses robust circular clusters so midnight-adjacent observations stay together and isolated events do not create windows.
+
+Observations are weighted with `recency_half_life_days`, while `history_days` remains the hard query and retention window. When a particular weekday has no qualified cluster, chargeplan falls back to cross-weekday clusters even if other weekdays are already trained. These fallback predictions have lower confidence and include `warming up` in the reason.
 
 If recent charge-rate observations exist, chargeplan adjusts the prep window dynamically:
 
@@ -202,7 +213,7 @@ If recent charge-rate observations exist, chargeplan adjusts the prep window dyn
 - fast observed charging starts full-charge mode later
 - `charge_rate_safety_minutes` is added to the estimate so the schedule is not cut too close
 
-Without usable charge-rate data, chargeplan falls back to `prep_window_minutes`.
+Live rates are derived only from compatible units: power with energy capacity, or current with charge capacity. When both live telemetry and recent observed rates are available, chargeplan uses the slower credible estimate so a charger or workload change does not make the battery late. Without usable charge-rate data, it falls back to `prep_window_minutes`.
 
 Time-of-day statistics are circular, so observations around midnight remain one cluster. Chargeplan evaluates learned weekday windows across day boundaries and keeps full-charge mode active for a 30-minute grace period after a predicted or declared target.
 
@@ -218,8 +229,11 @@ The report is static terminal output, not an interactive TUI. It includes:
 - recent charge-rate summary
 - stored ready targets
 - current read-only prediction
+- prediction source, target adaptation evidence, and charge-rate source
 
 It does not record a sample or modify thresholds.
+
+The database uses SQLite rollback journaling so `predict`, `report`, and `ready list` remain usable by unprivileged readers when the system-owned state directory is not writable.
 
 ## systemd
 

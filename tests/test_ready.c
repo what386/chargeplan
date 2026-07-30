@@ -14,6 +14,19 @@
 #include <string.h>
 #include <time.h>
 
+static time_t prior_week_at(time_t base, int weeks_ago, int hour, int minute)
+{
+    struct tm tmv;
+
+    localtime_r(&base, &tmv);
+    tmv.tm_mday -= weeks_ago * 7;
+    tmv.tm_hour = hour;
+    tmv.tm_min = minute;
+    tmv.tm_sec = 0;
+    tmv.tm_isdst = -1;
+    return mktime(&tmv);
+}
+
 static void test_ready_command_parsing_and_storage(void)
 {
     char dir[128];
@@ -118,9 +131,14 @@ static void test_ready_predictor_bias(void)
     CHECK(no_history.state == CP_PREDICTION_READY);
     CHECK(no_history.mode == CP_MODE_NORMAL);
 
-    events[0] = (struct cp_unplug_event){.weekday = weekday, .minute_of_day = 16 * 60 + 30, .capacity = 80};
-    events[1] = (struct cp_unplug_event){.weekday = weekday, .minute_of_day = 16 * 60 + 30, .capacity = 81};
-    events[2] = (struct cp_unplug_event){.weekday = weekday, .minute_of_day = 16 * 60 + 30, .capacity = 79};
+    for (size_t i = 0; i < 3; i++) {
+        events[i] = (struct cp_unplug_event){
+            .timestamp = prior_week_at(sample.timestamp, (int)i + 1, 16, 30),
+            .weekday = weekday,
+            .minute_of_day = 16 * 60 + 30,
+            .capacity = 80
+        };
+    }
     history.unplugs = events;
     history.unplug_count = 3;
 
@@ -128,7 +146,106 @@ static void test_ready_predictor_bias(void)
     CHECK(with_history.state == CP_PREDICTION_READY);
     CHECK(with_history.mode == CP_MODE_NORMAL);
     CHECK(with_history.next_wakeup > no_history.next_wakeup);
+    CHECK(with_history.adapted);
+    CHECK(with_history.sample_count == 3);
     CHECK(strstr(with_history.reason, "ready target") != NULL);
+}
+
+static void test_ready_targets_adapt_independently_and_stay_authoritative(void)
+{
+    struct cp_config cfg;
+    struct cp_power_sample sample = {0};
+    struct cp_history history = {0};
+    struct cp_unplug_event events[6];
+    struct cp_ready_target ready_items[2];
+    struct cp_ready_targets ready_targets = {
+        .items = ready_items,
+        .count = 2
+    };
+    struct cp_prediction prediction;
+    struct tm tmv;
+    int weekday;
+
+    cp_config_defaults(&cfg);
+    cfg.min_unplug_samples = 3;
+    cfg.prep_window_minutes = 120;
+    cfg.max_unplug_stdev_minutes = 60;
+    sample.timestamp = test_today_at(13, 0);
+    sample.ac_online = true;
+    sample.capacity = 50;
+    sample.status = CP_BATTERY_CHARGING;
+    localtime_r(&sample.timestamp, &tmv);
+    weekday = tmv.tm_wday;
+
+    ready_items[0] = (struct cp_ready_target){
+        .id = 1,
+        .kind = CP_READY_TARGET_WEEKLY,
+        .weekday = weekday,
+        .minute_of_day = 11 * 60 + 30
+    };
+    ready_items[1] = (struct cp_ready_target){
+        .id = 2,
+        .kind = CP_READY_TARGET_WEEKLY,
+        .weekday = weekday,
+        .minute_of_day = 16 * 60
+    };
+    for (size_t i = 0; i < 3; i++) {
+        events[i] = (struct cp_unplug_event){
+            .timestamp = prior_week_at(sample.timestamp, (int)i + 1, 12, 0),
+            .weekday = weekday,
+            .minute_of_day = 12 * 60,
+            .capacity = 80
+        };
+        events[i + 3] = (struct cp_unplug_event){
+            .timestamp = prior_week_at(sample.timestamp, (int)i + 1, 16, 30),
+            .weekday = weekday,
+            .minute_of_day = 16 * 60 + 30,
+            .capacity = 80
+        };
+    }
+    history.unplugs = events;
+    history.unplug_count = 6;
+
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    CHECK(prediction.source == CP_PREDICTION_SOURCE_READY_TARGET);
+    CHECK(prediction.sample_count == 3);
+    CHECK(prediction.adapted);
+    localtime_r(&prediction.raw_target_time, &tmv);
+    CHECK(tmv.tm_hour == 16 && tmv.tm_min == 0);
+    localtime_r(&prediction.target_time, &tmv);
+    CHECK(tmv.tm_hour == 16 && tmv.tm_min == 30);
+
+    ready_targets.count = 1;
+    ready_items[0] = ready_items[1];
+    for (size_t i = 0; i < 3; i++) {
+        events[i] = (struct cp_unplug_event){
+            .timestamp = prior_week_at(sample.timestamp, (int)i + 1, 18, 0),
+            .weekday = weekday,
+            .minute_of_day = 18 * 60,
+            .capacity = 80
+        };
+    }
+    history.unplug_count = 3;
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    localtime_r(&prediction.target_time, &tmv);
+    CHECK(tmv.tm_hour == 17 && tmv.tm_min == 30);
+
+    for (size_t i = 0; i < 3; i++) {
+        events[i] = (struct cp_unplug_event){
+            .timestamp = prior_week_at(sample.timestamp, (int)i + 1, 10, 0),
+            .weekday = weekday,
+            .minute_of_day = 10 * 60,
+            .capacity = 80
+        };
+    }
+    sample.timestamp = test_today_at(8, 30);
+    prediction = cp_predictor_decide(&cfg, &sample, &history, &ready_targets);
+    CHECK(prediction.source == CP_PREDICTION_SOURCE_READY_TARGET);
+    CHECK(prediction.sample_count == 0);
+    CHECK(!prediction.adapted);
+    CHECK(prediction.mode == CP_MODE_NORMAL);
+    localtime_r(&prediction.target_time, &tmv);
+    CHECK(tmv.tm_hour == 16 && tmv.tm_min == 0);
 }
 
 static void test_ready_report_includes_targets(void)
@@ -189,6 +306,8 @@ static void test_ready_report_includes_targets(void)
     CHECK(strstr(buf, "weekly: Monday 4:00 PM") != NULL);
     CHECK(strstr(buf, "cron: 30 16 * * 1-5") != NULL);
     CHECK(strstr(buf, "Current prediction") != NULL);
+    CHECK(strstr(buf, "source: ready-target") != NULL);
+    CHECK(strstr(buf, "evidence:") != NULL);
 }
 
 static void test_ready_cron_with_commas_and_leap_year(void)
@@ -295,6 +414,7 @@ void test_ready_run(void)
 {
     test_ready_command_parsing_and_storage();
     test_ready_predictor_bias();
+    test_ready_targets_adapt_independently_and_stay_authoritative();
     test_ready_report_includes_targets();
     test_ready_cron_with_commas_and_leap_year();
     test_ready_remove_and_clear();

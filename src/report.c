@@ -32,10 +32,19 @@ static const char *weekday_name(int weekday)
 static void print_prediction(FILE *out, const struct cp_prediction *prediction)
 {
     char wakeup[64] = "none";
+    char target[64] = "none";
+    char raw_target[64] = "none";
     struct tm tmv;
 
     if (prediction->next_wakeup > 0 && localtime_r(&prediction->next_wakeup, &tmv)) {
         strftime(wakeup, sizeof(wakeup), "%Y-%m-%d %H:%M:%S", &tmv);
+    }
+    if (prediction->target_time > 0 && localtime_r(&prediction->target_time, &tmv)) {
+        strftime(target, sizeof(target), "%Y-%m-%d %H:%M:%S", &tmv);
+    }
+    if (prediction->raw_target_time > 0 &&
+        localtime_r(&prediction->raw_target_time, &tmv)) {
+        strftime(raw_target, sizeof(raw_target), "%Y-%m-%d %H:%M:%S", &tmv);
     }
 
     fprintf(out, "Current prediction\n");
@@ -50,6 +59,25 @@ static void print_prediction(FILE *out, const struct cp_prediction *prediction)
     fprintf(out, "  confidence: %d\n", prediction->confidence);
     fprintf(out, "  next wakeup: %s\n", wakeup);
     fprintf(out, "  reason: %s\n", prediction->reason);
+    if (prediction->source != CP_PREDICTION_SOURCE_NONE) {
+        fprintf(out, "  source: %s\n", cp_prediction_source_string(prediction->source));
+        fprintf(out, "  target: %s\n", target);
+        if (prediction->raw_target_time > 0 &&
+            prediction->raw_target_time != prediction->target_time) {
+            fprintf(out, "  declared target: %s\n", raw_target);
+        }
+        fprintf(out, "  evidence: %zu sample%s, %d-minute deviation%s\n",
+            prediction->sample_count, prediction->sample_count == 1 ? "" : "s",
+            prediction->deviation_minutes,
+            prediction->evidence_reliable ? "" : " (warming up)");
+        fprintf(out, "  charge prep: %d minutes via %s",
+            prediction->prep_minutes,
+            cp_charge_rate_source_string(prediction->charge_rate_source));
+        if (prediction->charge_rate_percent_per_hour > 0) {
+            fprintf(out, " at %d%%/hour", prediction->charge_rate_percent_per_hour);
+        }
+        fprintf(out, "\n");
+    }
 }
 
 static void print_unplug_history(FILE *out, const struct cp_history *history)

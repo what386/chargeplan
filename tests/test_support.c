@@ -72,6 +72,12 @@ void test_create_fake_sysfs(char *root, size_t root_len)
     test_write_text(path, "30000000\n");
     snprintf(path, sizeof(path), "%s/BAT0/energy_full", root);
     test_write_text(path, "60000000\n");
+    snprintf(path, sizeof(path), "%s/BAT0/current_now", root);
+    test_write_text(path, "3000000\n");
+    snprintf(path, sizeof(path), "%s/BAT0/charge_now", root);
+    test_write_text(path, "25000000\n");
+    snprintf(path, sizeof(path), "%s/BAT0/charge_full", root);
+    test_write_text(path, "50000000\n");
     snprintf(path, sizeof(path), "%s/BAT0/charge_control_start_threshold", root);
     test_write_text(path, "75\n");
     snprintf(path, sizeof(path), "%s/BAT0/charge_control_end_threshold", root);

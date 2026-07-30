@@ -12,7 +12,7 @@ STATE_DIR ?= $(LOCALSTATEDIR)/lib/chargeplan
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -g
 CPPFLAGS ?=
 LDFLAGS ?=
-LDLIBS := $(shell $(PKG_CONFIG) --libs sqlite3 libudev)
+LDLIBS := $(shell $(PKG_CONFIG) --libs sqlite3 libudev) -lm
 
 SRC := src/cli.c src/config.c src/cron.c src/daemon.c src/main.c src/power.c src/predictor.c src/ready.c src/report.c src/store.c src/tick.c src/utils.c
 OBJ := $(SRC:.c=.o)
@@ -55,7 +55,7 @@ $(TEST_MAIN_OBJ): src/main.c
 
 $(TEST_BIN): $(filter-out src/main.o,$(OBJ)) $(TEST_MAIN_OBJ) $(TEST_SRC)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -DCHARGEPLAN_TEST -o $@ $^ $(LDLIBS) -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -DCHARGEPLAN_TEST -o $@ $^ $(LDLIBS)
 
 test: $(TEST_BIN)
 	$(TEST_BIN)

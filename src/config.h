@@ -15,6 +15,9 @@ struct cp_config {
     int max_unplug_stdev_minutes;
     int history_days;
     int charge_rate_safety_minutes;
+    int recency_half_life_days;
+    int ready_match_window_minutes;
+    int ready_max_shift_minutes;
 
     int daemon_tick_minutes;
     int event_debounce_ms;

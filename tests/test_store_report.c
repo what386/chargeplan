@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <sqlite3.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -301,6 +302,9 @@ static void test_store_rejects_newer_schema(void)
     CHECK(cp_store_init_schema(store, &cfg) != 0);
     CHECK(errno == EPROTONOSUPPORT);
     cp_store_close(store);
+    store = NULL;
+    CHECK(cp_store_open_readonly(&cfg, &store) != 0);
+    CHECK(errno == EPROTONOSUPPORT);
 }
 
 static void test_store_migrates_version_two_schema(void)
@@ -317,6 +321,7 @@ static void test_store_migrates_version_two_schema(void)
     snprintf(cfg.db_path, sizeof(cfg.db_path), "%s/chargeplan.db", dir);
     CHECK(sqlite3_open(cfg.db_path, &db) == SQLITE_OK);
     CHECK(sqlite3_exec(db,
+        "PRAGMA journal_mode=WAL;"
         "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
         "INSERT INTO metadata VALUES ('schema_version', '2');"
         "CREATE TABLE samples (id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL, "
@@ -333,16 +338,73 @@ static void test_store_migrates_version_two_schema(void)
     sample.capacity = 50;
     sample.status = CP_BATTERY_CHARGING;
     sample.power_now_uw = 1000;
+    sample.current_now_ua = 2000;
+    sample.charge_now_uah = 3000;
+    sample.charge_full_uah = 4000;
     CHECK(cp_store_insert_sample(store, &sample) == 0);
+    {
+        struct cp_power_sample loaded = {0};
+        bool found = false;
+
+        CHECK(cp_store_get_last_sample(store, &loaded, &found) == 0);
+        CHECK(found);
+        CHECK(loaded.current_now_ua == 2000);
+        CHECK(loaded.charge_now_uah == 3000);
+        CHECK(loaded.charge_full_uah == 4000);
+    }
     cp_store_close(store);
 
     CHECK(sqlite3_open(cfg.db_path, &db) == SQLITE_OK);
     CHECK(sqlite3_prepare_v2(db,
         "SELECT value FROM metadata WHERE key='schema_version'", -1, &stmt, NULL) == SQLITE_OK);
     CHECK(sqlite3_step(stmt) == SQLITE_ROW);
-    CHECK(strcmp((const char *)sqlite3_column_text(stmt, 0), "3") == 0);
+    CHECK(strcmp((const char *)sqlite3_column_text(stmt, 0), "4") == 0);
+    sqlite3_finalize(stmt);
+    CHECK(sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &stmt, NULL) == SQLITE_OK);
+    CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(strcmp((const char *)sqlite3_column_text(stmt, 0), "delete") == 0);
     sqlite3_finalize(stmt);
     sqlite3_close(db);
+}
+
+static void test_store_rollback_journal_allows_readonly_directory(void)
+{
+    char dir[128];
+    struct cp_config cfg;
+    struct cp_store *store = NULL;
+    struct cp_power_sample sample = {0};
+    struct cp_history history = {0};
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    test_make_temp_dir(dir, sizeof(dir), "chargeplan-readonly");
+    cp_config_defaults(&cfg);
+    snprintf(cfg.db_path, sizeof(cfg.db_path), "%s/chargeplan.db", dir);
+    CHECK(cp_store_open(&cfg, &store) == 0);
+    CHECK(cp_store_init_schema(store, &cfg) == 0);
+    sample.timestamp = time(NULL);
+    sample.ac_online = true;
+    sample.capacity = 50;
+    sample.status = CP_BATTERY_CHARGING;
+    CHECK(cp_store_insert_sample(store, &sample) == 0);
+    cp_store_close(store);
+    store = NULL;
+
+    CHECK(sqlite3_open_v2(cfg.db_path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+    CHECK(sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &stmt, NULL) == SQLITE_OK);
+    CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+    CHECK(strcmp((const char *)sqlite3_column_text(stmt, 0), "delete") == 0);
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    db = NULL;
+    CHECK(chmod(cfg.db_path, 0444) == 0);
+    CHECK(chmod(dir, 0555) == 0);
+
+    CHECK(cp_store_open_readonly(&cfg, &store) == 0);
+    CHECK(cp_store_get_unplug_events(store, 1, &history) == 0);
+    cp_history_free(&history);
+    cp_store_close(store);
+    CHECK(chmod(dir, 0755) == 0);
 }
 
 void test_store_report_run(void)
@@ -356,4 +418,5 @@ void test_store_report_run(void)
     test_report_handles_more_than_256_rates();
     test_store_rejects_newer_schema();
     test_store_migrates_version_two_schema();
+    test_store_rollback_journal_allows_readonly_directory();
 }

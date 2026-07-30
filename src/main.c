@@ -22,10 +22,19 @@ static int load_config(struct cp_config *cfg, const struct cp_args *args)
 static void print_prediction(const struct cp_prediction *prediction)
 {
     char buf[64] = "none";
+    char target[64] = "none";
+    char raw_target[64] = "none";
     struct tm tmv;
 
     if (prediction->next_wakeup > 0 && localtime_r(&prediction->next_wakeup, &tmv)) {
         strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
+    }
+    if (prediction->target_time > 0 && localtime_r(&prediction->target_time, &tmv)) {
+        strftime(target, sizeof(target), "%Y-%m-%d %H:%M:%S", &tmv);
+    }
+    if (prediction->raw_target_time > 0 &&
+        localtime_r(&prediction->raw_target_time, &tmv)) {
+        strftime(raw_target, sizeof(raw_target), "%Y-%m-%d %H:%M:%S", &tmv);
     }
     printf("Prediction: %s\n", cp_charge_mode_string(prediction->mode));
     printf("State: %s\n", cp_prediction_state_string(prediction->state));
@@ -37,6 +46,25 @@ static void print_prediction(const struct cp_prediction *prediction)
     printf("Confidence: %d\n", prediction->confidence);
     printf("Reason: %s\n", prediction->reason);
     printf("Next wakeup: %s\n", buf);
+    if (prediction->source != CP_PREDICTION_SOURCE_NONE) {
+        printf("Source: %s\n", cp_prediction_source_string(prediction->source));
+        printf("Target: %s\n", target);
+        if (prediction->raw_target_time > 0 &&
+            prediction->raw_target_time != prediction->target_time) {
+            printf("Declared target: %s\n", raw_target);
+        }
+        printf("Evidence: %zu sample%s, %d-minute deviation%s\n",
+            prediction->sample_count, prediction->sample_count == 1 ? "" : "s",
+            prediction->deviation_minutes,
+            prediction->evidence_reliable ? "" : " (warming up)");
+        printf("Charge prep: %d minutes via %s",
+            prediction->prep_minutes,
+            cp_charge_rate_source_string(prediction->charge_rate_source));
+        if (prediction->charge_rate_percent_per_hour > 0) {
+            printf(" at %d%%/hour", prediction->charge_rate_percent_per_hour);
+        }
+        printf("\n");
+    }
 }
 
 static void print_status_line(

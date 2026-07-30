@@ -6,6 +6,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,21 @@ static int read_optional_supply_int(const char *supply, const char *name)
     }
     if (cp_read_file_int(path, &value) != 0) {
         return 0;
+    }
+    return value > 0 ? value : 0;
+}
+
+static int read_optional_supply_magnitude(const char *supply, const char *name)
+{
+    char path[512];
+    int value;
+
+    if (path_join(path, sizeof(path), sysfs_root(), supply, name) != 0 ||
+        cp_read_file_int(path, &value) != 0 || value == INT_MIN) {
+        return 0;
+    }
+    if (value < 0) {
+        value = -value;
     }
     return value > 0 ? value : 0;
 }
@@ -217,6 +233,7 @@ int cp_power_read_sample(const struct cp_config *cfg, struct cp_power_sample *sa
     char status[64];
     int online;
 
+    memset(sample, 0, sizeof(*sample));
     if (cp_power_resolve_ac_adapter(cfg, ac, sizeof(ac)) != 0 ||
         cp_power_resolve_battery(cfg, bat, sizeof(bat)) != 0) {
         return -1;
@@ -245,10 +262,9 @@ int cp_power_read_sample(const struct cp_config *cfg, struct cp_power_sample *sa
     sample->power_now_uw = read_optional_supply_int(bat, "power_now");
     sample->energy_now_uwh = read_optional_supply_int(bat, "energy_now");
     sample->energy_full_uwh = read_optional_supply_int(bat, "energy_full");
-    if (sample->energy_now_uwh == 0 || sample->energy_full_uwh == 0) {
-        sample->energy_now_uwh = read_optional_supply_int(bat, "charge_now");
-        sample->energy_full_uwh = read_optional_supply_int(bat, "charge_full");
-    }
+    sample->current_now_ua = read_optional_supply_magnitude(bat, "current_now");
+    sample->charge_now_uah = read_optional_supply_int(bat, "charge_now");
+    sample->charge_full_uah = read_optional_supply_int(bat, "charge_full");
     sample->charge_rate_percent_per_hour = 0;
     return 0;
 }
